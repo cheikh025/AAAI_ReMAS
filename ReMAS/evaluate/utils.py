@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
+
+logger = logging.getLogger(__name__)
+
+# Pre-seeded into every exec namespace so that generated code which uses
+# capital-letter typing aliases (List, Dict, …) or Literal — with or without
+# the matching imports, and even when `from __future__ import annotations`
+# makes all annotations lazy strings — can still be resolved by get_type_hints().
+_TYPING_BUILTINS: dict[str, Any] = {
+    "Literal": Literal,
+    "Optional": Optional,
+    "Union": Union,
+    "List": List,
+    "Dict": Dict,
+    "Tuple": Tuple,
+    "Set": Set,
+}
+
+
+def load_workflow_class(code: str) -> type:
+    # Strip markdown fences the LLM sometimes wraps around code in structured output
+    stripped = code.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        stripped = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:])
+
+    ns: dict[str, Any] = dict(_TYPING_BUILTINS)
+    try:
+        exec(compile(stripped, "<workflow>", "exec"), ns)  # noqa: S102
+    except Exception:
+        logger.debug("Generated workflow code that failed to load:\n%s", stripped)
+        raise
+
+    if "Workflow" not in ns:
+        import dspy as _dspy
+        fallback = next(
+            (v for v in ns.values() if isinstance(v, type) and issubclass(v, _dspy.Module) and v is not _dspy.Module),
+            None,
+        )
+        if fallback is not None:
+            logger.warning("Compiler used class name '%s' instead of 'Workflow' — aliasing.", fallback.__name__)
+            ns["Workflow"] = fallback
+        else:
+            logger.debug("Generated workflow code that failed to load:\n%s", stripped)
+            raise NameError("Workflow class not found in compiled code")
+
+    return ns["Workflow"]
+
+
+def score_from_result(result: dict) -> float:
+    """Extract a numeric score from benchmark.evaluate() result dict."""
+    for key in ("accuracy", "solve_rate", "pass_rate", "score", "f1", "em"):
+        if key in result:
+            return float(result[key])
+    return float(next((v for v in result.values() if isinstance(v, (int, float))), 0.0))

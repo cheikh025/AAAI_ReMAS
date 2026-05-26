@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Type, TypeVar
+
+import httpx
+import openai
+from pydantic import BaseModel
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class LLMConfig(BaseModel):
+    model: str
+    api_key: str = "local"
+    base_url: str = "https://openrouter.ai/api/v1"
+    temperature: float = 0.8
+    max_retries: int = 3
+    ssl_verify: bool = True
+    # OpenRouter provider routing, e.g. {"order": ["Groq"], "allow_fallbacks": False}
+    provider: dict[str, Any] | None = None
+    # OpenRouter reasoning config, e.g. {"effort": "high"}
+    reasoning: dict[str, Any] | None = None
+    timeout: float | None = None
+    seed: int | None = None
+
+
+class LLMClient:
+    """
+    Async LLM client for the generation stack (seeder, compiler, mutator).
+    Uses openai.AsyncOpenAI with a 3-tier structured-output strategy:
+
+      Tier 1 — beta.chat.completions.parse  (OpenAI / OpenRouter native structured output)
+      Tier 2 — json_object mode + model_validate  (most local models: Ollama, vLLM, LM Studio)
+      Tier 3 — plain text + JSON block extraction  (maximum compatibility fallback)
+
+    Separate from the evaluation stack which uses dspy.LM — see evaluate/runner.py.
+    """
+
+    def __init__(self, config: LLMConfig) -> None:
+        self._client = openai.AsyncOpenAI(
+            api_key=config.api_key,
+            base_url=config.base_url,
+            max_retries=config.max_retries,
+            timeout=config.timeout,
+            http_client=httpx.AsyncClient(verify=config.ssl_verify),
+        )
+        self._config = config
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+
+    def _extra_body(self) -> dict[str, Any] | None:
+        body: dict[str, Any] = {}
+        if self._config.provider is not None:
+            body["provider"] = self._config.provider
+        if self._config.reasoning is not None:
+            body["reasoning"] = self._config.reasoning
+        return body if body else None
+
+    def _track_usage(self, response: Any) -> None:
+        if response.usage:
+            self._prompt_tokens += response.usage.prompt_tokens
+            self._completion_tokens += response.usage.completion_tokens
+
+    @staticmethod
+    def _extract_json_block(text: str) -> str:
+        m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+        if m:
+            return m.group(1).strip()
+        start = text.find("{")
+        end = text.rfind("}") + 1
+        if start != -1 and end > start:
+            return text[start:end]
+        raise ValueError(f"No JSON object found in model response: {text[:300]}")
+
+    async def call_structured(self, system: str, user: str, response_format: Type[T]) -> T:
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        extra_body = self._extra_body()
+
+        # ── Tier 1: native structured output ──────────────────────────────────
+        try:
+            response = await self._client.beta.chat.completions.parse(
+                model=self._config.model,
+                messages=messages,
+                response_format=response_format,
+                temperature=self._config.temperature,
+                seed=self._config.seed,
+                extra_body=extra_body,
+            )
+            self._track_usage(response)
+            parsed = response.choices[0].message.parsed
+            if parsed is not None:
+                return parsed
+        except Exception:
+            pass
+
+        # ── Tier 2: JSON mode + manual Pydantic parsing ────────────────────────
+        schema = json.dumps(response_format.model_json_schema(), indent=2)
+        augmented_user = f"{user}\n\nRespond with a JSON object strictly matching this schema:\n{schema}"
+        augmented_messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": augmented_user},
+        ]
+        try:
+            response = await self._client.chat.completions.create(
+                model=self._config.model,
+                messages=augmented_messages,
+                response_format={"type": "json_object"},
+                temperature=self._config.temperature,
+                seed=self._config.seed,
+                extra_body=extra_body,
+            )
+            self._track_usage(response)
+            return response_format.model_validate(json.loads(response.choices[0].message.content))
+        except Exception:
+            pass
+
+        # ── Tier 3: plain text + JSON block extraction ─────────────────────────
+        response = await self._client.chat.completions.create(
+            model=self._config.model,
+            messages=augmented_messages,
+            temperature=self._config.temperature,
+            seed=self._config.seed,
+            extra_body=extra_body,
+        )
+        self._track_usage(response)
+        raw = self._extract_json_block(response.choices[0].message.content)
+        return response_format.model_validate(json.loads(raw))
+
+    def total_tokens(self) -> dict[str, int]:
+        total = self._prompt_tokens + self._completion_tokens
+        return {
+            "prompt_tokens": self._prompt_tokens,
+            "completion_tokens": self._completion_tokens,
+            "total": total,
+        }

@@ -1,0 +1,73 @@
+﻿from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel
+
+from ReMAS.core.llm import LLMClient, LLMConfig
+from ReMAS.core.topology import Topology
+from ReMAS.search.mutation_prompts import MUTATOR_SYSTEM, MUTATOR_USER
+
+if TYPE_CHECKING:
+    from ReMAS.core.population import Member
+
+
+class _MutationOutput(BaseModel):
+    topology: str
+    structural_rationale: str
+
+
+def _get_temperature(generation: int) -> float:
+    if generation <= 3:
+        return 0.9
+    if generation <= 7:
+        return 0.7
+    return 0.5
+
+
+def _build_user_prompt(member: Member) -> str:
+    overall_fitness = f"{member.fitness:.2f}" if member.fitness is not None else "not yet evaluated"
+
+    if not member.compiled:
+        scenario_results = "No compilation data available yet."
+    else:
+        scenario_ids = sorted(
+            member.compiled.keys(),
+            key=lambda sid: member.scores[sid].accuracy if sid in member.scores else 1.0,
+        )
+        parts = []
+        for sid in scenario_ids:
+            out = member.compiled[sid]
+            score_str = f"{member.scores[sid].accuracy:.2f}" if sid in member.scores else "not evaluated"
+            parts.append(
+                f"--- {sid} | score: {score_str} ---\n"
+                f"Node roles:\n{out.node_roles}\n\n"
+                f"Compilation rationale:\n{out.compilation_rationale}\n"
+            )
+        scenario_results = "\n".join(parts)
+
+    return MUTATOR_USER.format(
+        parent_topology=member.topology.topology,
+        overall_fitness=overall_fitness,
+        scenario_results=scenario_results,
+    )
+
+
+class TopologyMutator:
+    """Proposes a structural mutation guided by compiler signals and per-scenario scores."""
+
+    def __init__(self, config: LLMConfig) -> None:
+        self._config = config.model_copy()  # own copy — temperature is mutated per generation
+        self._llm = LLMClient(self._config)
+
+    def total_tokens(self) -> dict[str, int]:
+        return self._llm.total_tokens()
+
+    async def mutate(self, member: Member, generation: int) -> Topology:
+        self._config.temperature = _get_temperature(generation)
+        out = await self._llm.call_structured(
+            system=MUTATOR_SYSTEM,
+            user=_build_user_prompt(member),
+            response_format=_MutationOutput,
+        )
+        return Topology(topology=out.topology.strip(), structural_rationale=out.structural_rationale)

@@ -1,0 +1,118 @@
+# ──────────────────────────────────────────────
+# Python
+# ──────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+*.egg
+.eggs/
+MANIFEST
+
+# ──────────────────────────────────────────────
+# Virtual environments
+# ──────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+.virtualenv/
+
+# ──────────────────────────────────────────────
+# Environment / secrets
+# ──────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ──────────────────────────────────────────────
+# IDE / editor
+# ──────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ──────────────────────────────────────────────
+# Jupyter notebooks
+# ──────────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ──────────────────────────────────────────────
+# OS-generated files
+# ──────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ──────────────────────────────────────────────
+# ML / experiment artifacts
+# ──────────────────────────────────────────────
+
+# Runtime output folders
+artifacts/
+outputs/
+results/
+logs/
+
+# Common result / checkpoint file types
+*.log
+*.pkl
+*.pickle
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.hdf5
+*.npy
+*.npz
+
+# JSON result dumps (individual run outputs)
+# Keep curated/tracked JSON in version control by
+# explicitly un-ignoring them: git add -f my_config.json
+results_*.json
+output_*.json
+eval_*.json
+run_*.json
+
+# ──────────────────────────────────────────────
+# DSPy cache (dspy-ai writes an SQLite cache)
+# ──────────────────────────────────────────────
+*.dspy_cache/
+dspy_cache/
+*.db
+*.sqlite
+
+# ──────────────────────────────────────────────
+# Datasets / large data files
+# ──────────────────────────────────────────────
+*.csv
+*.tsv
+*.parquet
+*.jsonl
+data/
+docs/
+
+# ──────────────────────────────────────────────
+# Pyright / type-checker
+# ──────────────────────────────────────────────
+# pyrightconfig.json is intentionally tracked;
+# ignore any generated type stubs cache
+.pyright/
+typestubs-fallback/
+
+# ──────────────────────────────────────────────
+# Pytest / coverage
+# ──────────────────────────────────────────────
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.tox/
