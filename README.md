@@ -29,7 +29,7 @@ RobustOptimizer
 ├── CompilationSelector     per-member compilation orchestrator
 │   ├── TopologyCompiler    topology → DSPy Workflow class (Stage 2)
 │   ├── WorkflowRunner      executes compiled workflows, returns EvalResult
-│   └── PromptOptimizer     COPRO instruction refinement (Stage 3)
+│   └── PromptOptimizer     COPRO instruction refinement
 │
 ├── Population              tracks members, fitness, parent selection
 └── Benchmark               data loading, answer extraction, scoring

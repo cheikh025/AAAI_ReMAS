@@ -1,7 +1,8 @@
-﻿"""Evaluates the best member (by training fitness) on held-out queries."""
+"""Evaluates the best member (by training fitness) on held-out queries."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import logging
@@ -14,56 +15,57 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
-#meta-llama/llama-4-scout  groq google-vertex/us-east5
-#deepseek/deepseek-v4-flash  novita  atlas-cloud/fp8
-#google/gemma-4-31b-it venice/bf16 parasail/bf16
-# ─── CONFIGURATION ────────────────────────────────────────────────────────────
-EXPERIMENT       = "mmlu_pro"   # "mmlu_pro", "math", or "fullstack"
-NUM_EVAL_QUERIES = 100           # held-out queries per scenario
-NUM_EVAL_ROUNDS  = 3            # repeat same held-out queries to reduce LLM sampling variance
-MAX_CONCURRENT   = 50             # concurrent LLM calls
-SEED             = 99            # RNG seed for held-out sampling (≠ training seed 42)
-
-# Must match what was used during the evolution run.
-EXECUTOR_MODEL    = "deepseek/deepseek-v4-flash"
-EXECUTOR_BASE_URL = os.getenv("EXECUTOR_BASE_URL", "https://openrouter.ai/api/v1")
-EXECUTOR_API_KEY  = os.getenv("OPENROUTER_API_KEY", "")
-EXECUTOR_TEMPERATURE: float = 1.0
-EXECUTOR_PROVIDER: dict | None = {"order": ["deepseek"], "allow_fallbacks": True}
-EXECUTOR_REASONING: dict | None = {"effort": "none"}
-EXECUTOR_MAX_TOKENS: int | None = 8192
-
-# Fullstack-only: SandboxFusion server for code execution.
-SANDBOX_ENDPOINT        = os.getenv("SANDBOX_FUSION_ENDPOINT", "http://localhost:8080")
-SANDBOX_COMPILE_TIMEOUT = int(os.getenv("SANDBOX_COMPILE_TIMEOUT", "120"))
-SANDBOX_RUN_TIMEOUT     = int(os.getenv("SANDBOX_RUN_TIMEOUT",     "120"))
-# ─────────────────────────────────────────────────────────────────────────────
-
-# Maps scenario IDs (used in artifacts) back to the original FullStackBench category names.
-_FULLSTACK_ID_TO_CATEGORY: dict[str, str] = {
-    "advanced_programming":       "Advanced Programming",
-    "scientific_computing":       "Scientific Computing",
-    "data_analysis":              "Data Analysis",
-    "desktop_and_web_development": "Desktop and Web Development",
-}
-
-# Maps scenario IDs back to the original MATH dataset type names (title-case).
-_MATH_ID_TO_SUBJECT: dict[str, str] = {
-    "number_theory":           "Number Theory",
-    "precalculus":             "Precalculus",
-    "counting_and_probability": "Counting & Probability",
-}
 
 ROOT = Path(__file__).resolve().parents[1]
 
 from ReMAS.core.logging_utils import configure_logging
 configure_logging(level=logging.WARNING, package_level=logging.DEBUG)
 
+# Maps scenario IDs (used in artifacts) back to the original FullStackBench category names.
+_FULLSTACK_ID_TO_CATEGORY: dict[str, str] = {
+    "advanced_programming":        "Advanced Programming",
+    "scientific_computing":        "Scientific Computing",
+    "data_analysis":               "Data Analysis",
+    "desktop_and_web_development": "Desktop and Web Development",
+}
+
+# Maps scenario IDs back to the original MATH dataset type names (title-case).
+_MATH_ID_TO_SUBJECT: dict[str, str] = {
+    "number_theory":            "Number Theory",
+    "precalculus":              "Precalculus",
+    "counting_and_probability": "Counting & Probability",
+}
+
+
+# ─── Argument parsing ─────────────────────────────────────────────────────────
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Evaluate the best evolved workflow on held-out queries")
+
+    parser.add_argument("--experiment", default="mmlu_pro", choices=["mmlu_pro", "math", "fullstack"])
+    parser.add_argument("--num-eval-queries", type=int, default=100)
+    parser.add_argument("--num-eval-rounds", type=int, default=3)
+    parser.add_argument("--max-concurrent", type=int, default=50)
+    parser.add_argument("--seed", type=int, default=99)
+
+    parser.add_argument("--executor-model", default="deepseek/deepseek-v4-flash")
+    parser.add_argument("--executor-base-url", default=os.getenv("EXECUTOR_BASE_URL", "https://openrouter.ai/api/v1"))
+    parser.add_argument("--executor-temperature", type=float, default=1.0)
+    parser.add_argument("--executor-max-tokens", type=int, default=8192)
+    parser.add_argument("--executor-provider", type=json.loads, default={"order": ["deepseek"], "allow_fallbacks": True})
+    parser.add_argument("--executor-reasoning", type=json.loads, default={"effort": "none"})
+
+    # Fullstack-only sandbox settings
+    parser.add_argument("--sandbox-endpoint", default=os.getenv("SANDBOX_FUSION_ENDPOINT", "http://localhost:8080"))
+    parser.add_argument("--sandbox-compile-timeout", type=int, default=int(os.getenv("SANDBOX_COMPILE_TIMEOUT", "120")))
+    parser.add_argument("--sandbox-run-timeout", type=int, default=int(os.getenv("SANDBOX_RUN_TIMEOUT", "120")))
+
+    return parser.parse_args()
+
 
 # ─── Experiment registry ──────────────────────────────────────────────────────
 
-def _make_benchmark(experiment: str, scenario_id: str):
-    """Full-pool benchmark — used for held-out sampling."""
+def _make_benchmark(experiment: str, scenario_id: str, args: argparse.Namespace):
     if experiment == "mmlu_pro":
         from ReMAS.benchmark.category_mmlu_pro_benchmark import CategoryMMLUProBenchmark
         return CategoryMMLUProBenchmark(category=scenario_id)
@@ -76,28 +78,27 @@ def _make_benchmark(experiment: str, scenario_id: str):
         category = _FULLSTACK_ID_TO_CATEGORY.get(scenario_id, scenario_id)
         return SubjectFullStackBench(
             category=category,
-            sandbox_endpoint=SANDBOX_ENDPOINT,
-            compile_timeout=SANDBOX_COMPILE_TIMEOUT,
-            run_timeout=SANDBOX_RUN_TIMEOUT,
+            sandbox_endpoint=args.sandbox_endpoint,
+            compile_timeout=args.sandbox_compile_timeout,
+            run_timeout=args.sandbox_run_timeout,
         )
     raise ValueError(f"Unknown experiment: {experiment!r}. Choose 'mmlu_pro', 'math', or 'fullstack'.")
 
 
-def _make_training_benchmark(experiment: str, scenario_id: str):
-    """Pre-selected training pool — must match exactly what the experiment script used."""
+def _make_training_benchmark(experiment: str, scenario_id: str, args: argparse.Namespace):
     if experiment == "fullstack":
         from ReMAS.benchmark.subject_fullstack_benchmark import SubjectFullStackBench
         category = _FULLSTACK_ID_TO_CATEGORY.get(scenario_id, scenario_id)
         return SubjectFullStackBench(
             category=category,
-            sandbox_endpoint=SANDBOX_ENDPOINT,
-            compile_timeout=SANDBOX_COMPILE_TIMEOUT,
-            run_timeout=SANDBOX_RUN_TIMEOUT,
+            sandbox_endpoint=args.sandbox_endpoint,
+            compile_timeout=args.sandbox_compile_timeout,
+            run_timeout=args.sandbox_run_timeout,
             n_hard=10,
             n_medium=10,
             build_seed=42,
         )
-    return _make_benchmark(experiment, scenario_id)
+    return _make_benchmark(experiment, scenario_id, args)
 
 
 # ─── Artifact helpers ─────────────────────────────────────────────────────────
@@ -111,10 +112,6 @@ def load_artifact_root(experiment: str) -> Path:
 
 
 def load_results_data(artifact_root: Path) -> dict:
-    """
-    Return member data from final_results.json (finished run) or the latest
-    generation snapshot (in-progress run).
-    """
     final_path = artifact_root / "final_results.json"
     if final_path.exists():
         print("Loading from: final_results.json")
@@ -167,10 +164,6 @@ def find_best_member(results_data: dict) -> dict:
 # ─── Workflow loading ─────────────────────────────────────────────────────────
 
 def load_workflow_code(artifact_root: Path, member_id: str, scenario_id: str) -> str:
-    """
-    Load the workflow code for the best selected candidate.
-    Falls back to c0 if selection.json is absent.
-    """
     scenario_dir   = artifact_root / "members" / member_id / scenario_id
     candidate_name = "c0"
 
@@ -188,11 +181,7 @@ def load_workflow_code(artifact_root: Path, member_id: str, scenario_id: str) ->
 
 # ─── Training-ID reproduction ─────────────────────────────────────────────────
 
-def reproduce_training_ids(config: dict, experiment: str) -> dict[str, set]:
-    """
-    Replay the optimizer's rng.sample() calls to find which test-split
-    example IDs were used during training (selection_data + eval_data).
-    """
+def reproduce_training_ids(config: dict, experiment: str, args: argparse.Namespace) -> dict[str, set]:
     seed         = config.get("seed", 42)
     scenario_ids: list[str] = config.get("scenarios", [])
     n_eval       = config.get("final_eval_examples", 20)
@@ -201,14 +190,10 @@ def reproduce_training_ids(config: dict, experiment: str) -> dict[str, set]:
     training_ids: dict[str, set] = {}
 
     for sid in scenario_ids:
-        bench = _make_training_benchmark(experiment, sid)
-        pool  = bench.get_data_by_mode(mode="test")
-
-        # Replay exactly the one rng.sample() call from optimizer.run().
-        # selection_data is a slice of eval_data, not a separate sample.
+        bench   = _make_training_benchmark(experiment, sid, args)
+        pool    = bench.get_data_by_mode(mode="test")
         eval_ex = rng.sample(pool, min(n_eval, len(pool)))
-
-        ids = {bench.get_id(ex) for ex in eval_ex}
+        ids     = {bench.get_id(ex) for ex in eval_ex}
         training_ids[sid] = ids
         print(f"  Reproduced {len(ids)} training IDs for '{sid}'")
 
@@ -227,11 +212,11 @@ def sample_heldout(benchmark, training_ids: set, n: int, rng: random.Random,
         medium = [ex for ex in held_out if ex.get("labels", {}).get("difficulty") == "medium"]
         easy   = [ex for ex in held_out if ex.get("labels", {}).get("difficulty") == "easy"]
         target_hard = n // 2
-        got_hard    = rng.sample(hard,   min(target_hard,   len(hard)))
+        got_hard    = rng.sample(hard,   min(target_hard, len(hard)))
         remaining   = n - len(got_hard)
-        got_medium  = rng.sample(medium, min(remaining,     len(medium)))
+        got_medium  = rng.sample(medium, min(remaining,   len(medium)))
         remaining  -= len(got_medium)
-        got_easy    = rng.sample(easy,   min(remaining,     len(easy)))
+        got_easy    = rng.sample(easy,   min(remaining,   len(easy)))
         return got_hard + got_medium + got_easy
 
     if len(held_out) < n:
@@ -268,15 +253,6 @@ async def evaluate_scenario(
     max_concurrent: int,
     eval_rounds: int,
 ) -> dict:
-    """
-    Mirrors how the optimizer evaluates during training:
-    - WorkflowRunner.evaluate(workflow_code, ...) loads the module internally
-      using load_workflow_class(workflow_code)() — the exact same path used
-      by CompilationSelector during the evolution run.
-    - No load_state() call: since prompt optimization is typically disabled,
-      the saved state is just that of a fresh module, so there is nothing to
-      restore.
-    """
     from ReMAS.evaluate.runner import WorkflowRunner
 
     if eval_rounds < 1:
@@ -285,16 +261,16 @@ async def evaluate_scenario(
     runner = WorkflowRunner(lm_kwargs=executor_lm_kwargs, max_concurrent=max_concurrent)
     rounds: list[dict] = []
     for r in range(1, eval_rounds + 1):
-        runner._lm_kwargs["seed"] = r - 1  # seed 0, 1, 2 across rounds
+        runner._lm_kwargs["seed"] = r - 1
         result = await runner.evaluate(workflow_code, queries, benchmark, scenario_id)
         n_success = result.n_examples - result.n_errors
         rounds.append(
             {
-                "round": r,
-                "score": result.accuracy,
-                "n_queries": result.n_examples,
-                "n_success": n_success,
-                "n_errors": result.n_errors,
+                "round":      r,
+                "score":      result.accuracy,
+                "n_queries":  result.n_examples,
+                "n_success":  n_success,
+                "n_errors":   result.n_errors,
                 "avg_tokens": result.avg_tokens.total,
             }
         )
@@ -306,12 +282,12 @@ async def evaluate_scenario(
             f"avg_tokens/query={result.avg_tokens.total:.1f}"
         )
 
-    scores = [float(r["score"]) for r in rounds]
-    token_avgs = [float(r["avg_tokens"]) for r in rounds]
-    success_counts = [float(r["n_success"]) for r in rounds]
-    score_mean = _mean(scores)
-    score_std = _std(scores)
-    score_stderr = score_std / (len(scores) ** 0.5) if scores else 0.0
+    scores         = [float(r["score"])      for r in rounds]
+    token_avgs     = [float(r["avg_tokens"]) for r in rounds]
+    success_counts = [float(r["n_success"])  for r in rounds]
+    score_mean     = _mean(scores)
+    score_std      = _std(scores)
+    score_stderr   = score_std / (len(scores) ** 0.5) if scores else 0.0
 
     if eval_rounds > 1:
         print(
@@ -341,12 +317,12 @@ def save_results(
     artifact_root: Path,
     experiment: str,
     config: dict,
-    executor_model: str = "",
+    args: argparse.Namespace,
 ) -> Path:
     output_dir = artifact_root / "results"
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp  = datetime.now().strftime("%Y%m%d_%H%M%S")
-    model_slug = executor_model.replace("/", "_").replace(":", "_")
+    model_slug = args.executor_model.replace("/", "_").replace(":", "_")
     out_file   = output_dir / f"heldout_eval_{experiment}_{model_slug}_{timestamp}.txt"
 
     avg_score  = sum(v["score"]      for v in results.values()) / len(results)
@@ -356,17 +332,17 @@ def save_results(
         f.write("=" * 70 + "\n")
         f.write(f"HELD-OUT EVALUATION — {experiment.upper()}\n")
         f.write("=" * 70 + "\n")
-        f.write(f"Executor model:     {executor_model}\n")
+        f.write(f"Executor model:     {args.executor_model}\n")
         f.write(f"Member:             {member_id}\n")
         f.write(f"Training fitness:   {config.get('best_fitness', 'n/a')}\n")
-        f.write(f"Queries/scenario:   {NUM_EVAL_QUERIES}\n")
-        f.write(f"Eval rounds:        {NUM_EVAL_ROUNDS}\n")
-        f.write(f"Sampling seed:      {SEED}\n")
+        f.write(f"Queries/scenario:   {args.num_eval_queries}\n")
+        f.write(f"Eval rounds:        {args.num_eval_rounds}\n")
+        f.write(f"Sampling seed:      {args.seed}\n")
         f.write(f"Date:               {timestamp}\n")
         f.write("-" * 70 + "\n\n")
         for sid, info in results.items():
-            n_rounds = int(info.get("n_rounds", 1))
-            score_std = float(info.get("score_std", 0.0))
+            n_rounds     = int(info.get("n_rounds", 1))
+            score_std    = float(info.get("score_std", 0.0))
             score_stderr = float(info.get("score_stderr", 0.0))
             score_suffix = (
                 f" +/- {score_std:.4f}  stderr={score_stderr:.4f}"
@@ -400,11 +376,14 @@ def save_results(
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 async def main() -> None:
-    if not EXECUTOR_API_KEY:
+    args = parse_args()
+
+    api_key = os.getenv("OPENROUTER_API_KEY", "")
+    if not api_key:
         print("ERROR: OPENROUTER_API_KEY is not set.")
         sys.exit(1)
 
-    artifact_root  = load_artifact_root(EXPERIMENT)
+    artifact_root  = load_artifact_root(args.experiment)
     results_data   = load_results_data(artifact_root)
     config         = load_config(artifact_root)
     best_member    = find_best_member(results_data)
@@ -412,53 +391,51 @@ async def main() -> None:
     scenario_ids: list[str] = config.get("scenarios", [])
 
     executor_lm_kwargs: dict = {
-        "model":       EXECUTOR_MODEL,
-        "api_key":     EXECUTOR_API_KEY,
-        "base_url":    EXECUTOR_BASE_URL,
-        "temperature": EXECUTOR_TEMPERATURE,
+        "model":       args.executor_model,
+        "api_key":     api_key,
+        "base_url":    args.executor_base_url,
+        "temperature": args.executor_temperature,
         "cache":       False,
     }
     _extra: dict = {}
-    if EXECUTOR_PROVIDER is not None:
-        _extra["provider"] = EXECUTOR_PROVIDER
-    if EXECUTOR_REASONING is not None:
-        _extra["reasoning"] = EXECUTOR_REASONING
+    if args.executor_provider is not None:
+        _extra["provider"] = args.executor_provider
+    if args.executor_reasoning is not None:
+        _extra["reasoning"] = args.executor_reasoning
     if _extra:
         executor_lm_kwargs["extra_body"] = _extra
-    if EXECUTOR_MAX_TOKENS is not None:
-        executor_lm_kwargs["max_tokens"] = EXECUTOR_MAX_TOKENS
+    if args.executor_max_tokens is not None:
+        executor_lm_kwargs["max_tokens"] = args.executor_max_tokens
 
     print("=" * 70)
-    print(f"HELD-OUT EVALUATION  —  {EXPERIMENT.upper()}")
-    print(f"Queries/scenario: {NUM_EVAL_QUERIES}  |  rounds: {NUM_EVAL_ROUNDS}  |  seed: {SEED}")
+    print(f"HELD-OUT EVALUATION  —  {args.experiment.upper()}")
+    print(f"Queries/scenario: {args.num_eval_queries}  |  rounds: {args.num_eval_rounds}  |  seed: {args.seed}")
     print("=" * 70)
     print(f"Scenarios: {scenario_ids}\n")
 
     print("Reproducing training IDs ...")
-    training_ids = reproduce_training_ids(config, EXPERIMENT)
+    training_ids = reproduce_training_ids(config, args.experiment, args)
 
-    eval_rng = random.Random(SEED)
+    eval_rng = random.Random(args.seed)
     results: dict[str, dict] = {}
 
     for i, sid in enumerate(scenario_ids, 1):
         print(f"\n[{i}/{len(scenario_ids)}] Evaluating '{sid}' …")
 
-        benchmark = _make_benchmark(EXPERIMENT, sid)
-        queries   = sample_heldout(benchmark, training_ids.get(sid, set()), NUM_EVAL_QUERIES, eval_rng,
-                                   stratified=(EXPERIMENT == "fullstack"))
+        benchmark = _make_benchmark(args.experiment, sid, args)
+        queries   = sample_heldout(
+            benchmark, training_ids.get(sid, set()),
+            args.num_eval_queries, eval_rng,
+            stratified=(args.experiment == "fullstack"),
+        )
         print(f"  Held-out queries: {len(queries)}")
 
         if not queries:
             print("  [skip] No held-out queries available.")
             results[sid] = {
-                "score": 0.0,
-                "score_std": 0.0,
-                "score_stderr": 0.0,
-                "n_rounds": NUM_EVAL_ROUNDS,
-                "n_queries": 0,
-                "n_success": 0,
-                "avg_tokens": 0.0,
-                "rounds": [],
+                "score": 0.0, "score_std": 0.0, "score_stderr": 0.0,
+                "n_rounds": args.num_eval_rounds, "n_queries": 0,
+                "n_success": 0, "avg_tokens": 0.0, "rounds": [],
             }
             continue
 
@@ -467,14 +444,9 @@ async def main() -> None:
         except FileNotFoundError as exc:
             print(f"  [error] {exc}")
             results[sid] = {
-                "score": 0.0,
-                "score_std": 0.0,
-                "score_stderr": 0.0,
-                "n_rounds": NUM_EVAL_ROUNDS,
-                "n_queries": len(queries),
-                "n_success": 0,
-                "avg_tokens": 0.0,
-                "rounds": [],
+                "score": 0.0, "score_std": 0.0, "score_stderr": 0.0,
+                "n_rounds": args.num_eval_rounds, "n_queries": len(queries),
+                "n_success": 0, "avg_tokens": 0.0, "rounds": [],
             }
             continue
 
@@ -484,15 +456,15 @@ async def main() -> None:
             benchmark          = benchmark,
             scenario_id        = sid,
             executor_lm_kwargs = executor_lm_kwargs,
-            max_concurrent     = MAX_CONCURRENT,
-            eval_rounds        = NUM_EVAL_ROUNDS,
+            max_concurrent     = args.max_concurrent,
+            eval_rounds        = args.num_eval_rounds,
         )
 
     avg_score  = sum(v["score"]      for v in results.values()) / max(len(results), 1)
     avg_tokens = sum(v["avg_tokens"] for v in results.values()) / max(len(results), 1)
 
     print("\n" + "=" * 70)
-    print(f"RESULTS  —  {EXPERIMENT.upper()}")
+    print(f"RESULTS  —  {args.experiment.upper()}")
     print("=" * 70)
     for sid, info in results.items():
         n_rounds = int(info.get("n_rounds", 1))
@@ -509,7 +481,7 @@ async def main() -> None:
     print("=" * 70)
 
     config["best_fitness"] = best_member["fitness"]
-    save_results(results, member_id, artifact_root, EXPERIMENT, config, EXECUTOR_MODEL)
+    save_results(results, member_id, artifact_root, args.experiment, config, args)
 
 
 if __name__ == "__main__":
