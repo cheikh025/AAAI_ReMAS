@@ -14,7 +14,7 @@ from .dsl import (
     DSL2_VALID_EXAMPLES,
     DSL2_VALIDITY_RULES,
 )
-from .dspy_conventions import DSPY_EDGE_CONTRACT_POLICY, DSPY_OPERATOR_MAPPING, DSPY_SIGNATURE_POLICY
+from ReMAS.compile.dspy_conventions import DSPY_EDGE_CONTRACT_POLICY, DSPY_OPERATOR_MAPPING, DSPY_SIGNATURE_POLICY
 
 # Backward-compatible names now point to the DSL2 spec.
 DSL_GRAMMAR = DSL2_GRAMMAR
