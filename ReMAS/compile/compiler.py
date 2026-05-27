@@ -1,5 +1,7 @@
 ﻿from __future__ import annotations
 
+import asyncio
+
 from pydantic import BaseModel
 
 from ReMAS.prompts.compiler_prompt import (
@@ -135,8 +137,8 @@ def _build_refinement_context(
 
 
 class TopologyCompiler:
-    def __init__(self, config: LLMConfig) -> None:
-        self._llm = LLMClient(config)
+    def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
+        self._llm = LLMClient(config, api_sem=api_sem)
 
     def total_tokens(self) -> dict[str, int]:
         return self._llm.total_tokens()
@@ -145,7 +147,6 @@ class TopologyCompiler:
         self,
         topology: Topology,
         scenario: dict,
-        previous: list[CompilerOutput] | None = None,
         repair_feedback: str | None = None,
         traces: list[FailureTrace] | None = None,
         prior_code: str | None = None,
@@ -155,17 +156,6 @@ class TopologyCompiler:
         parent_workflow_code: str | None = None,
         parent_score: float | None = None,
     ) -> CompilerOutput:
-        # --- diversity block (initialization mode only) ---
-        if previous:
-            lines = [
-                "Previous workflow designs already produced - your design must differ in agent configurations and field names:"
-            ]
-            for i, p in enumerate(previous, 1):
-                lines.append(f"Compilation {i}:\n{p.node_roles.strip()}")
-            previous_compilations = "\n\n".join(lines) + "\n\n"
-        else:
-            previous_compilations = ""
-
         # --- refinement mode vs initialization mode ---
         if prior_code is not None:
             system_prompt = COMPILER_SYSTEM_REFINEMENT
@@ -205,7 +195,6 @@ class TopologyCompiler:
             ("PRIOR WORKFLOW / REFINEMENT EVIDENCE", refinement_context),
             ("VALIDATION REPAIR FEEDBACK", repair_feedback),
             ("FAILURE TRACE EVIDENCE", trace_feedback),
-            ("DIVERSITY CONTEXT", previous_compilations),
         )
 
         out = await self._llm.call_structured(

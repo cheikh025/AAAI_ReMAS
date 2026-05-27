@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import re
 from typing import Any, Type, TypeVar
@@ -36,7 +38,7 @@ class LLMClient:
     Separate from the evaluation stack which uses dspy.LM — see evaluate/runner.py.
     """
 
-    def __init__(self, config: LLMConfig) -> None:
+    def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
         self._client = openai.AsyncOpenAI(
             api_key=config.api_key,
             base_url=config.base_url,
@@ -46,6 +48,10 @@ class LLMClient:
         self._config = config
         self._prompt_tokens = 0
         self._completion_tokens = 0
+        self._api_sem = api_sem
+
+    def _gate(self):
+        return self._api_sem if self._api_sem is not None else contextlib.nullcontext()
 
     def _extra_body(self) -> dict[str, Any] | None:
         body: dict[str, Any] = {}
@@ -78,55 +84,56 @@ class LLMClient:
         ]
         extra_body = self._extra_body()
 
-        # ── Tier 1: native structured output ──────────────────────────────────
-        try:
-            response = await self._client.beta.chat.completions.parse(
-                model=self._config.model,
-                messages=messages,
-                response_format=response_format,
-                temperature=self._config.temperature,
-                seed=self._config.seed,
-                extra_body=extra_body,
-            )
-            self._track_usage(response)
-            parsed = response.choices[0].message.parsed
-            if parsed is not None:
-                return parsed
-        except Exception:
-            pass
+        async with self._gate():
+            # ── Tier 1: native structured output ──────────────────────────────────
+            try:
+                response = await self._client.beta.chat.completions.parse(
+                    model=self._config.model,
+                    messages=messages,
+                    response_format=response_format,
+                    temperature=self._config.temperature,
+                    seed=self._config.seed,
+                    extra_body=extra_body,
+                )
+                self._track_usage(response)
+                parsed = response.choices[0].message.parsed
+                if parsed is not None:
+                    return parsed
+            except Exception:
+                pass
 
-        # ── Tier 2: JSON mode + manual Pydantic parsing ────────────────────────
-        schema = json.dumps(response_format.model_json_schema(), indent=2)
-        augmented_user = f"{user}\n\nRespond with a JSON object strictly matching this schema:\n{schema}"
-        augmented_messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": augmented_user},
-        ]
-        try:
+            # ── Tier 2: JSON mode + manual Pydantic parsing ────────────────────────
+            schema = json.dumps(response_format.model_json_schema(), indent=2)
+            augmented_user = f"{user}\n\nRespond with a JSON object strictly matching this schema:\n{schema}"
+            augmented_messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": augmented_user},
+            ]
+            try:
+                response = await self._client.chat.completions.create(
+                    model=self._config.model,
+                    messages=augmented_messages,
+                    response_format={"type": "json_object"},
+                    temperature=self._config.temperature,
+                    seed=self._config.seed,
+                    extra_body=extra_body,
+                )
+                self._track_usage(response)
+                return response_format.model_validate(json.loads(response.choices[0].message.content))
+            except Exception:
+                pass
+
+            # ── Tier 3: plain text + JSON block extraction ─────────────────────────
             response = await self._client.chat.completions.create(
                 model=self._config.model,
                 messages=augmented_messages,
-                response_format={"type": "json_object"},
                 temperature=self._config.temperature,
                 seed=self._config.seed,
                 extra_body=extra_body,
             )
             self._track_usage(response)
-            return response_format.model_validate(json.loads(response.choices[0].message.content))
-        except Exception:
-            pass
-
-        # ── Tier 3: plain text + JSON block extraction ─────────────────────────
-        response = await self._client.chat.completions.create(
-            model=self._config.model,
-            messages=augmented_messages,
-            temperature=self._config.temperature,
-            seed=self._config.seed,
-            extra_body=extra_body,
-        )
-        self._track_usage(response)
-        raw = self._extract_json_block(response.choices[0].message.content)
-        return response_format.model_validate(json.loads(raw))
+            raw = self._extract_json_block(response.choices[0].message.content)
+            return response_format.model_validate(json.loads(raw))
 
     def total_tokens(self) -> dict[str, int]:
         total = self._prompt_tokens + self._completion_tokens

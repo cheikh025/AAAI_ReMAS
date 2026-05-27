@@ -112,8 +112,9 @@ Useful shared options:
 --generation-limit
 --mutations-per-generation
 --compilations-per-scenario
---compilation-selection-examples
+--max-topology-nodes
 --final-eval-examples
+--api-concurrency
 --seed
 --search-seed
 --enable-scenario-grounding / --no-enable-scenario-grounding

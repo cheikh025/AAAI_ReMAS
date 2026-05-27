@@ -9,29 +9,25 @@ from typing import Any
 from ReMAS.core.llm import LLMConfig
 
 
-def add_common_experiment_args(
-    parser: argparse.ArgumentParser,
-    *,
-    population_default: int,
-    selection_examples_default: int,
-    executor_max_tokens_default: int,
-) -> None:
-    parser.set_defaults(_executor_max_tokens_default=executor_max_tokens_default)
-
-    parser.add_argument("--population-size", type=int, default=population_default, dest="initial_population_size")
+def add_common_experiment_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--population-size", type=int, default=3, dest="initial_population_size")
     parser.add_argument("--mutations-per-generation", type=int, default=1)
     parser.add_argument("--generation-limit", type=int, default=10)
     parser.add_argument("--compilations-per-scenario", type=int, default=2)
-    parser.add_argument("--compilation-selection-examples", type=int, default=selection_examples_default)
+    parser.add_argument("--max-topology-nodes", type=int, default=5)
     parser.add_argument("--final-eval-examples", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--enable-prompt-optimization", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--enable-scenario-grounding", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--api-concurrency",
+        type=int,
+        default=32,
+        help="Max simultaneous LLM HTTP calls across the whole run (gen + exec stacks).",
+    )
 
 
 def add_common_llm_args(parser: argparse.ArgumentParser) -> None:
-    executor_max_tokens_default = parser.get_default("_executor_max_tokens_default")
-
     parser.add_argument("--topology-model", default="deepseek/deepseek-v4-flash")
     parser.add_argument("--topology-temperature", type=float, default=0.8)
 
@@ -46,7 +42,7 @@ def add_common_llm_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--executor-model", default="deepseek/deepseek-v4-flash")
     parser.add_argument("--executor-base-url", default="https://openrouter.ai/api/v1")
     parser.add_argument("--executor-temperature", type=float, default=1.0)
-    parser.add_argument("--executor-max-tokens", type=int, default=executor_max_tokens_default)
+    parser.add_argument("--executor-max-tokens", type=int, default=16384)
     parser.add_argument("--executor-provider", type=json.loads, default={"order": ["alibaba", "deepseek"], "allow_fallbacks": True})
     parser.add_argument("--executor-reasoning", type=json.loads, default={"effort": "none"})
 
@@ -120,8 +116,7 @@ def print_run_header(
     )
     print(
         f"  Compilations/scenario={args.compilations_per_scenario}"
-        f"  |  Selection examples={args.compilation_selection_examples}"
-        f"  |  Final eval examples={args.final_eval_examples}"
+        f"  |  Eval examples={args.final_eval_examples}"
         f"  |  seed={args.seed}"
     )
     print(f"  Prompt optimization : {'on' if args.enable_prompt_optimization else 'off'}")
@@ -173,8 +168,7 @@ def save_population_report(
         f"Generations   : {args.generation_limit}",
         f"Children/gen  : {args.mutations_per_generation}",
         f"Compilations  : {args.compilations_per_scenario}",
-        f"Selection ex. : {args.compilation_selection_examples}",
-        f"Final eval ex.: {args.final_eval_examples}",
+        f"Eval examples : {args.final_eval_examples}",
         f"{scenario_label:<14}: {scenario_values}",
         "",
         "─" * 60,

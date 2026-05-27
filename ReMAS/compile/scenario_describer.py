@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import asyncio
 import logging
 
 from pydantic import BaseModel, Field
@@ -29,8 +30,8 @@ class ScenarioDescriber:
     differentiated signal per scenario without losing the original scenario.
     """
 
-    def __init__(self, config: LLMConfig) -> None:
-        self._llm = LLMClient(config)
+    def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
+        self._llm = LLMClient(config, api_sem=api_sem)
 
     async def describe(
         self,

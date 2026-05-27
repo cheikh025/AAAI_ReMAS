@@ -48,6 +48,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-eval-queries", type=int, default=100)
     parser.add_argument("--num-eval-rounds", type=int, default=3)
     parser.add_argument("--max-concurrent", type=int, default=50)
+    parser.add_argument(
+        "--api-concurrency",
+        type=int,
+        default=None,
+        help="If set, gate all evaluation LLM calls through one shared semaphore of this size.",
+    )
     parser.add_argument("--seed", type=int, default=99)
 
     parser.add_argument("--executor-model", default="deepseek/deepseek-v4-flash")
@@ -254,13 +260,18 @@ async def evaluate_scenario(
     executor_lm_kwargs: dict,
     max_concurrent: int,
     eval_rounds: int,
+    api_sem: asyncio.Semaphore | None = None,
 ) -> dict:
     from ReMAS.evaluate.runner import WorkflowRunner
 
     if eval_rounds < 1:
         raise ValueError("eval_rounds must be at least 1.")
 
-    runner = WorkflowRunner(lm_kwargs=executor_lm_kwargs, max_concurrent=max_concurrent)
+    runner = WorkflowRunner(
+        lm_kwargs=executor_lm_kwargs,
+        max_concurrent=max_concurrent,
+        api_sem=api_sem,
+    )
     rounds: list[dict] = []
     for r in range(1, eval_rounds + 1):
         runner._lm_kwargs["seed"] = r - 1
@@ -451,6 +462,7 @@ async def main() -> None:
     training_ids = reproduce_training_ids(config, args.experiment, args)
 
     eval_rng = random.Random(args.seed)
+    api_sem = asyncio.Semaphore(args.api_concurrency) if args.api_concurrency else None
     results: dict[str, dict] = {}
 
     for i, sid in enumerate(scenario_ids, 1):
@@ -492,6 +504,7 @@ async def main() -> None:
             executor_lm_kwargs = executor_lm_kwargs,
             max_concurrent     = args.max_concurrent,
             eval_rounds        = args.num_eval_rounds,
+            api_sem            = api_sem,
         )
 
     avg_score  = sum(v["score"]      for v in results.values()) / max(len(results), 1)

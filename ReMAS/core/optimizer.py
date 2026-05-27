@@ -46,16 +46,16 @@ class RobustOptimizer:
         task_description: str,
         output_dir: Path,
         initial_population_size: int = 8,
-        max_topology_nodes: int = 6,
+        max_topology_nodes: int = 5,
         compilations_per_scenario: int = 3,
         generation_limit: int = 10,
         fitness_threshold: float = 1.0,
-        compilation_selection_examples: int = 5,
         final_eval_examples: int = 20,
         seed: int = 42,
         mutations_per_generation: int = 1,
         enable_prompt_optimization: bool = True,
         enable_scenario_grounding: bool = True,
+        api_concurrency: int = 32,
     ) -> None:
         executor_lm_kwargs = dict(executor_lm_kwargs)
         executor_lm_kwargs["cache"] = False
@@ -73,7 +73,6 @@ class RobustOptimizer:
         self._generation_limit = generation_limit
         self._fitness_threshold = fitness_threshold
         self._benchmark = benchmark
-        self._compilation_selection_examples = compilation_selection_examples
         self._final_eval_examples = final_eval_examples
         self._mutations_per_generation = mutations_per_generation
         self._enable_prompt_optimization = enable_prompt_optimization
@@ -87,11 +86,20 @@ class RobustOptimizer:
         self._rng = random.Random(seed)
         self._persistence = PersistenceManager(output_dir=output_dir, scenarios=scenarios)
 
-        self._seeder = TopologySeeder(config=topology_llm)
-        self._mutator = TopologyMutator(config=topology_llm)
-        self._describer = ScenarioDescriber(config=compiler_llm) if enable_scenario_grounding else None
-        compiler = TopologyCompiler(config=compiler_llm)
-        runner = WorkflowRunner(lm_kwargs=executor_lm_kwargs)
+        if api_concurrency < 1:
+            raise ValueError("api_concurrency must be at least 1.")
+        self._api_concurrency = api_concurrency
+        self._api_sem = asyncio.Semaphore(api_concurrency)
+
+        self._seeder = TopologySeeder(config=topology_llm, api_sem=self._api_sem)
+        self._mutator = TopologyMutator(config=topology_llm, api_sem=self._api_sem)
+        self._describer = (
+            ScenarioDescriber(config=compiler_llm, api_sem=self._api_sem)
+            if enable_scenario_grounding
+            else None
+        )
+        compiler = TopologyCompiler(config=compiler_llm, api_sem=self._api_sem)
+        runner = WorkflowRunner(lm_kwargs=executor_lm_kwargs, api_sem=self._api_sem)
         prompt_lm_kwargs: dict[str, Any] = {
             "model": compiler_llm.model,
             "api_key": compiler_llm.api_key,
@@ -122,7 +130,6 @@ class RobustOptimizer:
     async def _compile_member(
         self,
         member: Member,
-        selection_data: dict[str, list[dict]],
         eval_data: dict[str, list[dict]],
         parent_member: Member | None = None,
     ) -> None:
@@ -134,7 +141,6 @@ class RobustOptimizer:
                 member.topology,
                 scenario,
                 member_dir,
-                selection_data=selection_data[sid],
                 eval_data=eval_data[sid],
                 parent_member=parent_member,
             )
@@ -164,16 +170,15 @@ class RobustOptimizer:
                     "max_topology_nodes": self._max_topology_nodes,
                     "compilations_per_scenario": self._compilations_per_scenario,
                     "generation_limit": self._generation_limit,
-                    "compilation_selection_examples": self._compilation_selection_examples,
                     "final_eval_examples": self._final_eval_examples,
                     "seed": self._seed,
                     "mutations_per_generation": self._mutations_per_generation,
                     "fitness_threshold": self._fitness_threshold,
                     "prompt_optimization_enabled": self._enable_prompt_optimization,
+                    "api_concurrency": self._api_concurrency,
                 },
             )
 
-            selection_data: dict[str, list[dict]] = {}
             eval_data: dict[str, list[dict]] = {}
             for scenario in self._scenarios:
                 sid = scenario["id"]
@@ -183,7 +188,6 @@ class RobustOptimizer:
                     pool,
                     min(self._final_eval_examples, len(pool)),
                 )
-                selection_data[sid] = eval_data[sid][: self._compilation_selection_examples]
 
             if self._describer is not None:
                 descriptions = await asyncio.gather(
@@ -194,7 +198,7 @@ class RobustOptimizer:
                             scenario_id=s.get("id", ""),
                             input_fields=s.get("input_fields", ""),
                             output_fields=s.get("output_fields", ""),
-                            examples=selection_data[s["id"]],
+                            examples=eval_data[s["id"]],
                         )
                         for s in self._scenarios
                     ]
@@ -215,7 +219,7 @@ class RobustOptimizer:
                 self._persistence.save_member(member)
 
             await asyncio.gather(
-                *[self._compile_member(member, selection_data, eval_data) for member in seed_members]
+                *[self._compile_member(member, eval_data) for member in seed_members]
             )
             for member in seed_members:
                 self._population.add(member)
@@ -255,7 +259,7 @@ class RobustOptimizer:
 
                 await asyncio.gather(
                     *[
-                        self._compile_member(child, selection_data, eval_data, parent_member=parent)
+                        self._compile_member(child, eval_data, parent_member=parent)
                         for child, parent in zip(children, parents)
                     ]
                 )

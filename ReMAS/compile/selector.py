@@ -137,7 +137,6 @@ class CompilationSelector:
         self,
         topology: Topology,
         scenario: dict,
-        previous: list[CompilerOutput],
         bench: Benchmark,
         dry_run_example: dict | None,
         traces: list[FailureTrace] | None = None,
@@ -157,7 +156,6 @@ class CompilationSelector:
             out = await self._compiler.compile(
                 topology,
                 scenario,
-                previous=previous,
                 repair_feedback=repair_feedback,
                 traces=traces,
                 prior_code=None if in_repair else prior_code,
@@ -208,7 +206,6 @@ class CompilationSelector:
         topology: Topology,
         scenario: dict,
         output_dir: Path,
-        selection_data: list[dict],
         eval_data: list[dict],
         parent_member: Member | None = None,
     ) -> tuple[CompilerOutput, EvalResult]:
@@ -217,7 +214,7 @@ class CompilationSelector:
         (scenario_dir / "candidates").mkdir(exist_ok=True)
 
         bench = scenario.get("benchmark") or self._benchmark
-        dry_run_example = selection_data[0] if selection_data else None
+        dry_run_example = eval_data[0] if eval_data else None
         D = self._compilations_per_scenario
 
         sid = scenario["id"]
@@ -232,7 +229,7 @@ class CompilationSelector:
 
         if D == 1:
             out = await self._compile_validated(
-                topology, scenario, previous=[], bench=bench,
+                topology, scenario, bench=bench,
                 dry_run_example=dry_run_example,
                 parent_topology=parent_topology,
                 parent_workflow_code=parent_workflow_code,
@@ -259,7 +256,6 @@ class CompilationSelector:
             out = await self._compile_validated(
                 topology,
                 scenario,
-                previous=[],
                 bench=bench,
                 dry_run_example=dry_run_example,
                 traces=current_traces if current_traces else None,
@@ -273,7 +269,7 @@ class CompilationSelector:
             step_compilations.append(out)
 
             eval_result, current_traces = await self._runner.evaluate_with_traces(
-                out.workflow_code, selection_data, bench, scenario["id"]
+                out.workflow_code, eval_data, bench, scenario["id"]
             )
             step_results.append(eval_result)
             self._save_candidate(scenario_dir, i, out, eval_result)
@@ -295,24 +291,17 @@ class CompilationSelector:
 
         best_idx = max(range(D), key=lambda i: (step_results[i].accuracy, i))
         best_compilation = step_compilations[best_idx]
-        winner_selection_result = step_results[best_idx]
+        winner_result = step_results[best_idx]
 
         loser_tokens = sum(
             step_results[i].avg_tokens.total * step_results[i].n_examples
             for i in range(D)
             if i != best_idx
         )
-        winner_selection_result = winner_selection_result.model_copy(
+        result = winner_result.model_copy(
             update={"loser_selection_tokens": loser_tokens}
         )
         self._save_selection(scenario_dir, best_idx, step_results)
-
-        remaining_data = eval_data[len(selection_data):]
-        remaining_result = await self._runner.evaluate(
-            best_compilation.workflow_code, remaining_data, bench, scenario["id"]
-        )
-
-        result = EvalResult.merge(winner_selection_result, remaining_result)
         _write_json(scenario_dir / "final_score.json", result.model_dump())
 
         return best_compilation, result

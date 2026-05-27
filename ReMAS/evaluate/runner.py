@@ -40,28 +40,6 @@ class EvalResult(BaseModel):
     avg_tokens: AvgTokens
     loser_selection_tokens: float = 0.0
 
-    @staticmethod
-    def merge(a: "EvalResult", b: "EvalResult") -> "EvalResult":
-        n = a.n_examples + b.n_examples
-        if n == 0:
-            return a
-        correct = a.accuracy * a.n_examples + b.accuracy * b.n_examples
-        total_tok = a.avg_tokens.total * a.n_examples + b.avg_tokens.total * b.n_examples
-        prompt_tok = a.avg_tokens.prompt * a.n_examples + b.avg_tokens.prompt * b.n_examples
-        completion_tok = a.avg_tokens.completion * a.n_examples + b.avg_tokens.completion * b.n_examples
-        return EvalResult(
-            scenario_id=a.scenario_id,
-            accuracy=correct / n,
-            n_examples=n,
-            n_errors=a.n_errors + b.n_errors,
-            avg_tokens=AvgTokens(
-                prompt=prompt_tok / n,
-                completion=completion_tok / n,
-                total=total_tok / n,
-            ),
-            loser_selection_tokens=a.loser_selection_tokens + b.loser_selection_tokens,
-        )
-
 
 # ─── Trace types ──────────────────────────────────────────────────────────────
 
@@ -198,9 +176,18 @@ class WorkflowRunner:
     lm_kwargs: kwargs used to construct a fresh dspy.LM for each evaluation run.
     """
 
-    def __init__(self, lm_kwargs: dict[str, Any], max_concurrent: int = 50) -> None:
+    def __init__(
+        self,
+        lm_kwargs: dict[str, Any],
+        max_concurrent: int = 50,
+        api_sem: asyncio.Semaphore | None = None,
+    ) -> None:
         self._lm_kwargs = dict(lm_kwargs)
         self._max_concurrent = max_concurrent
+        self._api_sem = api_sem
+
+    def _sem(self) -> asyncio.Semaphore:
+        return self._api_sem if self._api_sem is not None else asyncio.Semaphore(self._max_concurrent)
 
     async def evaluate(
         self,
@@ -279,9 +266,11 @@ class WorkflowRunner:
             return
 
         run_lm = dspy.LM(**self._lm_kwargs)
+        sem = self._sem()
         try:
-            with dspy.context(lm=run_lm):
-                await asyncio.to_thread(_run_one_strict, module, example, benchmark)
+            async with sem:
+                with dspy.context(lm=run_lm):
+                    await asyncio.to_thread(_run_one_strict, module, example, benchmark)
         except Exception as exc:
             raise WorkflowValidationError("dry_run", str(exc), traceback.format_exc()) from exc
 
@@ -304,7 +293,7 @@ class WorkflowRunner:
         max_traces: int = 3,
     ) -> tuple[EvalResult, list[FailureTrace]]:
         """Like evaluate_with_traces but accepts a live module instead of workflow code."""
-        sem = asyncio.Semaphore(self._max_concurrent)
+        sem = self._sem()
         run_lm = dspy.LM(**self._lm_kwargs)
         module_class = type(module)
         n = len(dataset)
@@ -340,7 +329,7 @@ class WorkflowRunner:
                 total=(prompt_total + completion_total) / divisor,
             ),
         )
-        sampled_traces = random.sample(failures, min(max_traces, len(failures)))
+        sampled_traces = random.Random(scenario_id).sample(failures, min(max_traces, len(failures)))
         return eval_result, sampled_traces
 
     async def evaluate_with_traces(
@@ -366,7 +355,7 @@ class WorkflowRunner:
             return EvalResult(scenario_id=scenario_id, accuracy=0.0,
                               n_examples=n, n_errors=n, avg_tokens=zero), []
 
-        sem = asyncio.Semaphore(self._max_concurrent)
+        sem = self._sem()
         run_lm = dspy.LM(**self._lm_kwargs)
         module_class = type(module)
 
@@ -401,7 +390,7 @@ class WorkflowRunner:
                 total=(prompt_total + completion_total) / divisor,
             ),
         )
-        sampled_traces = random.sample(failures, min(max_traces, len(failures)))
+        sampled_traces = random.Random(scenario_id).sample(failures, min(max_traces, len(failures)))
         return eval_result, sampled_traces
 
     async def _run(
@@ -411,7 +400,7 @@ class WorkflowRunner:
         benchmark: Benchmark,
         scenario_id: str,
     ) -> EvalResult:
-        sem = asyncio.Semaphore(self._max_concurrent)
+        sem = self._sem()
         n = len(dataset)
         run_lm = dspy.LM(**self._lm_kwargs)
 
@@ -453,7 +442,7 @@ class WorkflowRunner:
         benchmark: Benchmark,
         scenario_id: str,
     ) -> tuple[EvalResult, list[dict[str, Any]]]:
-        sem = asyncio.Semaphore(self._max_concurrent)
+        sem = self._sem()
         n = len(dataset)
         run_lm = dspy.LM(**self._lm_kwargs)
         module_class = type(module)

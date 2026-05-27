@@ -60,12 +60,7 @@ CATEGORIES = {
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ReMAS FullStackBench Experiment")
-    add_common_experiment_args(
-        parser,
-        population_default=3,
-        selection_examples_default=10,
-        executor_max_tokens_default=4096,
-    )
+    add_common_experiment_args(parser)
     add_common_llm_args(parser)
     parser.add_argument("--sandbox-endpoint", default=os.getenv("SANDBOX_FUSION_ENDPOINT", "http://localhost:8080"))
     parser.add_argument("--sandbox-compile-timeout", type=int, default=120)
@@ -150,14 +145,15 @@ async def main() -> None:
         task_description=task_desc,
         output_dir=OUTPUT_DIR,
         initial_population_size=args.initial_population_size,
+        max_topology_nodes=args.max_topology_nodes,
         compilations_per_scenario=args.compilations_per_scenario,
         generation_limit=args.generation_limit,
-        compilation_selection_examples=args.compilation_selection_examples,
         final_eval_examples=args.final_eval_examples,
         seed=args.seed,
         mutations_per_generation=args.mutations_per_generation,
         enable_prompt_optimization=args.enable_prompt_optimization,
         enable_scenario_grounding=args.enable_scenario_grounding,
+        api_concurrency=args.api_concurrency,
     )
 
     result = await optimizer.run()

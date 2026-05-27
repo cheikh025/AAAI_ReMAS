@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -56,9 +57,9 @@ def _build_user_prompt(member: Member) -> str:
 class TopologyMutator:
     """Proposes a structural mutation guided by compiler signals and per-scenario scores."""
 
-    def __init__(self, config: LLMConfig) -> None:
+    def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
         self._config = config.model_copy()  # own copy — temperature is mutated per generation
-        self._llm = LLMClient(self._config)
+        self._llm = LLMClient(self._config, api_sem=api_sem)
 
     def total_tokens(self) -> dict[str, int]:
         return self._llm.total_tokens()

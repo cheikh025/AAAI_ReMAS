@@ -1,4 +1,5 @@
-﻿import re
+﻿import asyncio
+import re
 
 from pydantic import BaseModel
 
@@ -28,8 +29,8 @@ def _fingerprint(topology: str) -> str:
 class TopologySeeder:
     """Single-call population seeder. Returns N structurally diverse DSL topologies."""
 
-    def __init__(self, config: LLMConfig) -> None:
-        self._llm = LLMClient(config)
+    def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
+        self._llm = LLMClient(config, api_sem=api_sem)
 
     def total_tokens(self) -> dict[str, int]:
         return self._llm.total_tokens()
