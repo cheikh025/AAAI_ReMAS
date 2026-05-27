@@ -403,10 +403,8 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
   /* Node type colors */
   .role.cot     { border-left-color: #4a9eff; }
   .role.cot     .type { background: rgba(74, 158, 255, 0.18); color: #6ab0ff; }
-  .role.gate    { border-left-color: #f1c40f; }
-  .role.gate    .type { background: rgba(241, 196, 15, 0.18); color: #f1c40f; }
-  .role.custom  { border-left-color: #b07cc7; }
-  .role.custom  .type { background: rgba(176, 124, 199, 0.18); color: #c89ee0; }
+  .role.predict { border-left-color: #b07cc7; }
+  .role.predict .type { background: rgba(176, 124, 199, 0.18); color: #c89ee0; }
   .role.reduce  { border-left-color: #2ecc71; }
   .role.reduce  .type { background: rgba(46, 204, 113, 0.18); color: #2ecc71; }
   .role.route   { border-left-color: #ff7e5f; }
@@ -507,7 +505,7 @@ function parseRoles(text) {
   }));
 }
 
-const KNOWN_TYPES = new Set(['cot', 'gate', 'custom', 'reduce', 'route']);
+const KNOWN_TYPES = new Set(['cot', 'predict', 'reduce', 'route']);
 
 function renderRole(r) {
   const cls = KNOWN_TYPES.has(r.type) ? r.type : 'default';

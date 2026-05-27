@@ -1,56 +1,23 @@
 ﻿from __future__ import annotations
 
 import logging
-from textwrap import dedent
 
 from pydantic import BaseModel, Field
 
 from ReMAS.core.llm import LLMClient, LLMConfig
+from ReMAS.prompts.scenario_describer_prompt import (
+    SCENARIO_DESCRIBER_SYSTEM,
+    SCENARIO_DESCRIBER_USER,
+)
 
 from ReMAS.benchmark.benchmark import Benchmark
 
 logger = logging.getLogger(__name__)
 
-_SYSTEM = dedent("""\
-You are a Scenario Description Augmenter.
-
-Preserve the original scenario description and append a compact section named
-"Technical Grounding" based only on the sampled examples. The grounding should
-describe directly observed task forms, answer/output contracts requested in the
-examples, variable cues that must be read from each example, and any caveat that
-the broad scenario label may not fully determine the concrete task.
-
-Do not replace the original description. Do not use ground-truth labels or
-solutions. Do not suggest, imply, or describe how to solve or approach the task.
-Focus only on what the task looks like, not how it should be handled.
-Do not infer broad reasoning modes, solver strategies, or workflow
-architecture. Do not overgeneralize from a small sample; when something appears
-only in the sample, phrase it as observed or possible rather than universal.
-""")
-
-_USER = dedent("""\
-Original scenario description:
-{base_description}
-
-Here are {n} sampled examples from this scenario:
-
-{examples}
-
-Return a JSON object with two fields:
-- "original_description": the original scenario description copied verbatim
-- "technical_grounding": compact evidence-only grounding derived from the sampled examples
-""")
-
 
 class _DescriberOutput(BaseModel):
-    original_description: str = Field(
-        description="The original scenario description, copied verbatim."
-    )
-    technical_grounding: str = Field(
-        description=(
-            "Compact evidence-only grounding derived from the sampled examples: "
-            "observed task forms, output contracts, variable cues, and caveats."
-        )
+    observation: str = Field(
+        description="2 to 3 short factual sentences about input content and output format."
     )
 
 
@@ -69,32 +36,51 @@ class ScenarioDescriber:
         self,
         benchmark: Benchmark,
         base_description: str = "",
+        scenario_id: str = "",
+        input_fields: str = "",
+        output_fields: str = "",
+        examples: list[dict] | None = None,
         n_examples: int = 10,
     ) -> str:
-        # Randomly pick fresh examples for grounding, independent of selection/eval data
-        subset = benchmark.get_test_data(sample_k=n_examples)
+        subset = list(examples or [])
+        if not subset:
+            subset = benchmark.get_test_data(sample_k=n_examples)
+        else:
+            subset = subset[:n_examples]
         if not subset:
             return base_description
 
-        parts = []
         input_keys = benchmark.get_input_keys() or []
+        output_keys = benchmark.get_output_keys() or []
+
+        parts = []
         for i, ex in enumerate(subset, 1):
             lines = []
             for key in input_keys:
                 if key in ex:
                     lines.append(f"  {key}: {ex[key]}")
+            for key in output_keys:
+                if key in ex:
+                    val = str(ex[key])
+                    if len(val) > 200:
+                        val = val[:200] + "..."
+                    lines.append(f"  {key}: {val}")
             formatted = "\n".join(lines) if lines else f"  prompt: {ex}"
-            parts.append(f"Prompt {i}:\n{formatted}")
+            parts.append(f"Example {i}:\n{formatted}")
 
         out = await self._llm.call_structured(
-            system=_SYSTEM,
-            user=_USER.format(
+            system=SCENARIO_DESCRIBER_SYSTEM,
+            user=SCENARIO_DESCRIBER_USER.format(
                 base_description=base_description.strip(),
+                input_fields=input_fields or ", ".join(input_keys),
+                output_fields=output_fields or ", ".join(output_keys),
                 n=len(subset),
                 examples="\n\n".join(parts),
             ),
             response_format=_DescriberOutput,
         )
-        result = f"{out.original_description.strip()}\n\nTechnical Grounding:\n{out.technical_grounding.strip()}"
+        base = base_description.strip()
+        observation = out.observation.strip()
+        result = f"{base}\n\n{observation}" if base else observation
         logger.debug("ScenarioDescriber output:\n%s", result)
         return result

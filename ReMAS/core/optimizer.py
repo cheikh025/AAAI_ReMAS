@@ -46,6 +46,7 @@ class RobustOptimizer:
         task_description: str,
         output_dir: Path,
         initial_population_size: int = 8,
+        max_topology_nodes: int = 6,
         compilations_per_scenario: int = 3,
         generation_limit: int = 10,
         fitness_threshold: float = 1.0,
@@ -78,6 +79,7 @@ class RobustOptimizer:
         self._enable_prompt_optimization = enable_prompt_optimization
         self._seed = seed
         self._initial_population_size = initial_population_size
+        self._max_topology_nodes = max_topology_nodes
         self._compilations_per_scenario = compilations_per_scenario
         self._topology_llm = topology_llm
         self._compiler_llm = compiler_llm
@@ -159,6 +161,7 @@ class RobustOptimizer:
                     "task_description": self._task_description,
                     "scenarios": [s["id"] for s in self._scenarios],
                     "initial_population_size": self._initial_population_size,
+                    "max_topology_nodes": self._max_topology_nodes,
                     "compilations_per_scenario": self._compilations_per_scenario,
                     "generation_limit": self._generation_limit,
                     "compilation_selection_examples": self._compilation_selection_examples,
@@ -188,6 +191,10 @@ class RobustOptimizer:
                         self._describer.describe(
                             (s.get("benchmark") or self._benchmark),
                             base_description=s.get("description", ""),
+                            scenario_id=s.get("id", ""),
+                            input_fields=s.get("input_fields", ""),
+                            output_fields=s.get("output_fields", ""),
+                            examples=selection_data[s["id"]],
                         )
                         for s in self._scenarios
                     ]
@@ -199,6 +206,7 @@ class RobustOptimizer:
             topologies = await self._seeder.seed(
                 self._task_description,
                 n=self._population.max_size // 2,
+                max_nodes=self._max_topology_nodes,
             )
             self._persistence.save_seeder_output(topologies)
 
@@ -224,7 +232,14 @@ class RobustOptimizer:
                     break
 
                 child_topologies = await asyncio.gather(
-                    *[self._mutator.mutate(parent, generation) for parent in parents]
+                    *[
+                        self._mutator.mutate(
+                            parent,
+                            generation,
+                            max_nodes=self._max_topology_nodes,
+                        )
+                        for parent in parents
+                    ]
                 )
                 children = [
                     Member(

@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from ReMAS.core.llm import LLMClient, LLMConfig
 from ReMAS.core.topology import Topology
-from ReMAS.search.mutation_prompts import MUTATOR_SYSTEM, MUTATOR_USER
+from ReMAS.prompts.mutator_prompt import MUTATOR_SYSTEM, MUTATOR_USER
 
 if TYPE_CHECKING:
     from ReMAS.core.population import Member
@@ -63,10 +63,10 @@ class TopologyMutator:
     def total_tokens(self) -> dict[str, int]:
         return self._llm.total_tokens()
 
-    async def mutate(self, member: Member, generation: int) -> Topology:
+    async def mutate(self, member: Member, generation: int, max_nodes: int = 6) -> Topology:
         self._config.temperature = _get_temperature(generation)
         out = await self._llm.call_structured(
-            system=MUTATOR_SYSTEM,
+            system=MUTATOR_SYSTEM.format(max_nodes=max_nodes),
             user=_build_user_prompt(member),
             response_format=_MutationOutput,
         )

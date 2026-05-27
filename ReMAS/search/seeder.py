@@ -4,7 +4,7 @@ from pydantic import BaseModel
 
 from ReMAS.core.llm import LLMClient, LLMConfig
 from ReMAS.core.topology import Topology
-from ReMAS.search.prompts import SEEDER_SYSTEM, SEEDER_USER
+from ReMAS.prompts.seeder_prompt import SEEDER_SYSTEM, SEEDER_USER
 
 
 class _TopologyItem(BaseModel):
@@ -21,7 +21,7 @@ def _fingerprint(topology: str) -> str:
     t = topology.lower().replace(" ", "").strip()
     # Remove node IDs (e.g., N1, N2) but keep the node() wrapper and operators
     # This ensures that seq(node(N1, cot)) and seq(node(N2, cot)) are seen as the same structure,
-    # but seq(node(N1, cot)) and seq(node(N1, custom)) are correctly seen as different.
+    # but seq(node(N1, cot)) and seq(node(N1, predict)) are correctly seen as different.
     return re.sub(r"n\d+", "", t)
 
 
@@ -34,7 +34,13 @@ class TopologySeeder:
     def total_tokens(self) -> dict[str, int]:
         return self._llm.total_tokens()
 
-    async def seed(self, task: str, n: int = 8, max_retries: int = 3) -> list[Topology]:
+    async def seed(
+        self,
+        task: str,
+        n: int = 8,
+        max_nodes: int = 6,
+        max_retries: int = 3,
+    ) -> list[Topology]:
         seen_fps: set[str] = set()
         results: list[Topology] = []
         remaining = n
@@ -43,7 +49,7 @@ class TopologySeeder:
             if remaining <= 0:
                 break
             out = await self._llm.call_structured(
-                system=SEEDER_SYSTEM.format(n=remaining),
+                system=SEEDER_SYSTEM.format(max_nodes=max_nodes),
                 user=SEEDER_USER.format(task=task, n=remaining),
                 response_format=_SeederOutput,
             )

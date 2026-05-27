@@ -78,14 +78,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--search-seed", type=int, default=None)
     parser.add_argument("--optimizer-base-url", default="https://openrouter.ai/api/v1")
     parser.add_argument("--optimizer-provider", type=json.loads, default={"order": ["alibaba", "deepseek"], "allow_fallbacks": True})
-    parser.add_argument("--optimizer-reasoning", type=json.loads, default={"effort": "high"})
+    parser.add_argument("--optimizer-reasoning", type=json.loads, default={"effort": "medium"})
 
     # Executor LLM
     parser.add_argument("--executor-model", default="deepseek/deepseek-v4-flash")
     parser.add_argument("--executor-base-url", default="https://openrouter.ai/api/v1")
     parser.add_argument("--executor-temperature", type=float, default=1.0)
     parser.add_argument("--executor-max-tokens", type=int, default=16384)
-    parser.add_argument("--executor-provider", type=json.loads, default={"order": ["alibaba", "deepseek"], "allow_fallbacks": False})
+    parser.add_argument("--executor-provider", type=json.loads, default={"order": ["alibaba", "deepseek"], "allow_fallbacks": True})
     parser.add_argument("--executor-reasoning", type=json.loads, default={"effort": "none"})
 
     return parser.parse_args()

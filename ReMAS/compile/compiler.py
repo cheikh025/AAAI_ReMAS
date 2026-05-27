@@ -2,7 +2,11 @@
 
 from pydantic import BaseModel
 
-from ReMAS.compile.prompts import COMPILER_SYSTEM, COMPILER_SYSTEM_REFINEMENT, COMPILER_USER
+from ReMAS.prompts.compiler_prompt import (
+    COMPILER_SYSTEM_INITIALIZATION,
+    COMPILER_SYSTEM_REFINEMENT,
+    COMPILER_USER,
+)
 from ReMAS.core.llm import LLMClient, LLMConfig
 from ReMAS.core.topology import Topology
 from ReMAS.evaluate.runner import FailureTrace
@@ -26,6 +30,15 @@ def _format_traces(traces: list[FailureTrace]) -> str:
     return "\n".join(lines)
 
 
+def _format_context_sections(*sections: tuple[str, str | None]) -> str:
+    blocks: list[str] = []
+    for title, content in sections:
+        text = (content or "").strip()
+        if text:
+            blocks.append(f"{title}\n{text}")
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
 def _build_parent_context(
     parent_topology: str,
     parent_workflow_code: str,
@@ -33,18 +46,18 @@ def _build_parent_context(
 ) -> str:
     parts = [
         "=== EVOLUTIONARY CONTEXT ===",
-        f"This compilation is a mutation — a structural improvement attempt over a previous",
+        f"This workflow design is for a mutated topology — a structural improvement attempt over a previous",
         f"generation that scored {parent_score:.2f} / 1.00 on this scenario.\n",
         f"The parent topology:",
         f"  {parent_topology}\n",
-        f"...was compiled into this workflow for this scenario:",
+        f"...was implemented as this workflow for this scenario:",
         "```python",
         parent_workflow_code.strip(),
         "```\n",
-        "The topology you are now compiling (shown below) is a structural evolution of the parent.",
+        "The topology you are now designing for (shown below) is a structural evolution of the parent.",
         "Read the parent workflow carefully: understand the roles assigned, the data flowing",
         "between nodes, and what the architecture was trying to achieve.",
-        "Let this inform your semantic choices for the new topology —",
+        "Let this inform the agent configurations and message flow for the new topology —",
         "carry forward what made sense, and rethink what the score suggests did not work.",
         "=== END EVOLUTIONARY CONTEXT ===\n",
     ]
@@ -101,15 +114,21 @@ def _build_refinement_context(
         parts.append("")
 
     parts.append("ALLOWED CHANGES:")
-    parts.append("  - Signature docstrings (instruction quality, specificity, reasoning guidance)")
-    parts.append("  - Agent persona and role")
-    parts.append("  - Field names and descriptions")
-    parts.append("  - Adding or removing intermediate I/O fields to improve information flow between nodes")
+    parts.append("  - Agent responsibility and role")
+    parts.append("  - Signature input/output fields, field names, and field descriptions")
+    parts.append("  - Module calls, downstream field consumption, and final Prediction assembly")
+    parts.append("  - Reduce/integration logic and routing labels/conditions")
+    parts.append("  - Signature docstrings and instructions")
+    parts.append("")
+    parts.append("REFINEMENT RULE:")
+    parts.append("  - Make all agent-configuration and workflow changes needed to improve the solution.")
+    parts.append("  - Do not default to docstring-only edits; use them only for true instruction ambiguity.")
+    parts.append("  - If a field changes, update every producer, consumer, and final output consistently.")
     parts.append("")
     parts.append("LOCKED — do not change:")
-    parts.append("  - Node count and DSPy operator types (cot, reduce, gate, etc.)")
+    parts.append("  - Node count and DSPy operator types (cot, predict, reduce)")
     parts.append("  - Execution order and topology structure")
-    parts.append("  - Do not rewrite from scratch — your output must visibly build on the prior workflow")
+    parts.append("  - The meaning of active vs inactive route branches")
     parts.append("")
 
     return "\n".join(parts) + "\n"
@@ -136,10 +155,10 @@ class TopologyCompiler:
         parent_workflow_code: str | None = None,
         parent_score: float | None = None,
     ) -> CompilerOutput:
-        # --- diversity block (fresh mode only) ---
+        # --- diversity block (initialization mode only) ---
         if previous:
             lines = [
-                "Previous compilations already produced - your compilation must differ in node roles and field names:"
+                "Previous workflow designs already produced - your design must differ in agent configurations and field names:"
             ]
             for i, p in enumerate(previous, 1):
                 lines.append(f"Compilation {i}:\n{p.node_roles.strip()}")
@@ -147,22 +166,22 @@ class TopologyCompiler:
         else:
             previous_compilations = ""
 
-        # --- refinement mode vs fresh mode ---
+        # --- refinement mode vs initialization mode ---
         if prior_code is not None:
             system_prompt = COMPILER_SYSTEM_REFINEMENT
             refinement_context = _build_refinement_context(
                 prior_code, prior_score or 0.0, modification_history, traces
             )
             trace_feedback = ""  # traces are embedded inside refinement_context
-            parent_context = ""  # parent context only relevant for c0 fresh mode
+            parent_context = ""  # parent context only relevant for c0 initialization mode
             task_instruction = (
-                "Improve the workflow above according to your hypothesis. "
+                "Improve the workflow above using the evidence provided. "
                 "Return a complete workflow_code that clearly builds on the prior version."
             )
         else:
-            system_prompt = COMPILER_SYSTEM
+            system_prompt = COMPILER_SYSTEM_INITIALIZATION
             refinement_context = ""
-            task_instruction = "Compile a complete DSPy Workflow class for this scenario."
+            task_instruction = "Design a complete DSPy Workflow class for this scenario."
             if parent_topology and parent_workflow_code and parent_score is not None:
                 parent_context = _build_parent_context(
                     parent_topology, parent_workflow_code, parent_score
@@ -181,6 +200,14 @@ class TopologyCompiler:
             else:
                 trace_feedback = ""
 
+        context_sections = _format_context_sections(
+            ("BACKGROUND CONTEXT", parent_context),
+            ("PRIOR WORKFLOW / REFINEMENT EVIDENCE", refinement_context),
+            ("VALIDATION REPAIR FEEDBACK", repair_feedback),
+            ("FAILURE TRACE EVIDENCE", trace_feedback),
+            ("DIVERSITY CONTEXT", previous_compilations),
+        )
+
         out = await self._llm.call_structured(
             system=system_prompt,
             user=COMPILER_USER.format(
@@ -188,11 +215,7 @@ class TopologyCompiler:
                 scenario_description=scenario["description"],
                 input_fields=scenario["input_fields"],
                 output_fields=scenario["output_fields"],
-                previous_compilations=previous_compilations,
-                trace_feedback=trace_feedback,
-                repair_feedback=repair_feedback or "",
-                refinement_context=refinement_context,
-                parent_context=parent_context,
+                context_sections=context_sections,
                 task_instruction=task_instruction,
             ),
             response_format=CompilerOutput,
