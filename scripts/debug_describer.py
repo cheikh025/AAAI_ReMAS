@@ -171,7 +171,6 @@ async def main() -> None:
         temperature=0.8,
         provider={"order": ["alibaba", "deepseek"], "allow_fallbacks": True},
         reasoning={"effort": "medium"},
-        ssl_verify=(API_KEY != "local"),
     )
     describer = ScenarioDescriber(config)
 

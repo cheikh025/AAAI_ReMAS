@@ -1,146 +1,255 @@
-﻿# ReMAS
+# ReMAS
 
-Automated multi-agent LLM system design through evolutionary topology search, semantic compilation, and instruction optimization.
+ReMAS searches for task-specific multi-agent LLM workflows. It evolves topology
+DSL programs, compiles each topology into runnable DSPy code, evaluates the
+compiled workflows on benchmark scenarios, and saves all run artifacts.
 
----
+Prompt optimization support is present in the codebase, but it is disabled by
+default and should be treated as off for the standard experiment scripts unless
+`--enable-prompt-optimization` is explicitly used.
 
 ## Overview
 
-Designing a multi-agent LLM system requires choosing how many agents to use, how they communicate, in what order they run, and what roles they play. This search space is enormous and task-dependent — manual design is slow and rarely optimal.
+The system has two main stages:
 
-ReMAS automates this by treating agent system design as a search problem:
+1. Generate and mutate candidate multi-agent topologies.
+2. Compile each topology into a concrete DSPy `Workflow` and evaluate it.
 
-1. **Evolve** structurally diverse agent topologies over generations (Stage 1).
-2. **Compile** each topology into a concrete, runnable DSPy workflow with task-specific roles and signatures (Stage 2).
-3. **Optimize** the compiled workflow's instruction text (Stage 2).
-
-The result is a task-specific multi-agent system that was discovered automatically rather than hand-crafted.
-
----
+The main entrypoint is `RobustOptimizer`, which wires together topology search,
+compilation, evaluation, population selection, and artifact persistence.
 
 ## Architecture
 
-```
+```text
 RobustOptimizer
-│
-├── TopologySeeder          generates initial population (Stage 1)
-├── TopologyMutator         evolves topologies across generations (Stage 1)
-│
-├── CompilationSelector     per-member compilation orchestrator
-│   ├── TopologyCompiler    topology → DSPy Workflow class (Stage 2)
-│   ├── WorkflowRunner      executes compiled workflows, returns EvalResult
-│   └── PromptOptimizer     COPRO instruction refinement
-│
-├── Population              tracks members, fitness, parent selection
-└── Benchmark               data loading, answer extraction, scoring
+├── TopologySeeder          initial topology population
+├── TopologyMutator         topology mutation across generations
+├── CompilationSelector     per-scenario compile/evaluate/select loop
+│   ├── TopologyCompiler    topology DSL -> DSPy Workflow code
+│   └── WorkflowRunner      executes compiled DSPy modules
+├── PromptOptimizer         optional, disabled by default
+├── Population              member tracking and selection
+└── Benchmark               data loading, labels, and scoring
 ```
 
----
+## Repository Layout
 
-## Directory Structure
-
-```
+```text
 ReMAS/
-├── core/
-│   ├── llm.py                      LLMConfig, LLMClient (async OpenAI wrapper)
-│   ├── optimizer.py                Main orchestrator — RobustOptimizer + RunResult
-│   ├── persistence.py              PersistenceManager for run artifacts
-│   ├── population.py               Member, Population models
-│   └── topology.py                 Topology data model
-├── search/
-│   ├── seeder.py                   TopologySeeder — generates initial population
-│   ├── mutator.py                  TopologyMutator — evolves topologies
-│   ├── prompts.py                  Seeder templates
-│   └── mutation_prompts.py         Mutator templates
-├── compile/
-│   ├── compiler.py                 TopologyCompiler topology → DSPy Workflow
-│   ├── selector.py                 CompilationSelector — iterative refinement
-│   ├── scenario_describer.py       Scenario grounding via few-shot examples
-│   └── prompts.py                  Compiler templates
-├── evaluate/
-│   ├── runner.py                   WorkflowRunner — executes dspy.Module workflows
-│   ├── prompt_optimizer.py         COPRO wrapper for instruction refinement
-│   └── utils.py                    Loading/scoring utilities
-├── benchmark/
-│   ├── benchmark.py                Abstract base class
-│   ├── mmlu_pro_benchmark.py       MMLU-Pro (14 categories, 10-way MCQ)
-│   ├── math_benchmark.py           MATH (Competition math)
-│   └── fullstack_benchmark.py      FullStackBench (Code generation)
-├── scripts/
-│   ├── experiment_mmlu_pro.py      Run MMLU-Pro evolutionary search
-│   ├── experiment_math.py          Run MATH evolutionary search
-│   ├── experiment_fullstack.py      Run FullStack evolutionary search
-│   ├── visualize_run.py            Interactive tree visualization
-│   └── eval_best_workflow.py       Held-out evaluation of best member
-└── prompts/
-    ├── dsl.py                      Topology DSL grammar and combinators
-    └── dspy_conventions.py         DSPy operator mapping rules
+├── benchmark/              benchmark loaders and filtered benchmark slices
+├── compile/                scenario grounding, topology compilation, selection
+├── core/                   optimizer, LLM client, persistence, population
+├── evaluate/               workflow execution, scoring, optional prompt optimizer
+├── experiments/            shared CLI/config/reporting helpers for scripts
+├── prompts/                DSL, compiler, seeder, mutator, and DSPy prompt text
+└── search/                 topology seeding and mutation
+
+scripts/
+├── experiment_mmlu_pro.py  MMLU-Pro evolutionary search
+├── experiment_math.py      MATH evolutionary search
+├── experiment_fullstack.py FullStackBench evolutionary search
+├── eval_best_workflow.py   held-out evaluation for the best saved member
+├── visualize_run.py        interactive search-tree visualization
+└── debug_describer.py      scenario-describer debugging utility
 ```
 
----
+## Setup
 
-## Quick Start
+Install the package from the repository root:
 
-1.  **Environment Setup**:
-    ```bash
-    pip install -r requirements.txt
-    cp .env.example .env  # Add your OPENROUTER_API_KEY
-    ```
+```bash
+python3 -m pip install -e .
+```
 
-2.  **Run an Experiment**:
-    ```bash
-    # Run MMLU-Pro evolution
-    python scripts/experiment_mmlu_pro.py
-    ```
+Set the LLM API key before running experiments:
 
-3.  **Visualize Results**:
-    ```bash
-    python scripts/visualize_run.py artifacts/mmlu_pro
-    ```
+```bash
+export OPENROUTER_API_KEY=your_key_here
+```
 
-4.  **Evaluate Best Member**:
-    ```bash
-    python scripts/eval_best_workflow.py
-    ```
+For local OpenAI-compatible servers, use:
 
----
+```bash
+export OPENROUTER_API_KEY=local
+```
 
-## Module Reference: `RobustOptimizer`
+FullStackBench evaluation also needs a running SandboxFusion-compatible endpoint:
 
-The main orchestrator that wires together all components.
+```bash
+export SANDBOX_FUSION_ENDPOINT=http://localhost:8080
+```
+
+The visualization script requires Plotly:
+
+```bash
+python3 -m pip install plotly
+```
+
+## Running Experiments
+
+MMLU-Pro:
+
+```bash
+python3 scripts/experiment_mmlu_pro.py
+```
+
+MATH:
+
+```bash
+python3 scripts/experiment_math.py
+```
+
+FullStackBench:
+
+```bash
+python3 scripts/experiment_fullstack.py
+```
+
+Useful shared options:
+
+```bash
+--population-size
+--generation-limit
+--mutations-per-generation
+--compilations-per-scenario
+--compilation-selection-examples
+--final-eval-examples
+--seed
+--search-seed
+--enable-scenario-grounding / --no-enable-scenario-grounding
+--enable-prompt-optimization / --no-enable-prompt-optimization
+```
+
+Prompt optimization defaults to off:
+
+```bash
+--no-enable-prompt-optimization
+```
+
+## Held-Out Evaluation
+
+After an experiment finishes, evaluate the best evolved workflow on held-out
+examples:
+
+```bash
+python3 scripts/eval_best_workflow.py --experiment mmlu_pro
+python3 scripts/eval_best_workflow.py --experiment math
+python3 scripts/eval_best_workflow.py --experiment fullstack
+```
+
+This writes both a text summary and a detailed JSON file under
+`artifacts/<experiment>/results/`. The JSON file includes per-scenario,
+per-round, per-example records with:
+
+- held-out example ID
+- workflow inputs used for that example
+- benchmark label
+- model prediction text
+- numeric score for that example
+- raw benchmark evaluation dictionary
+- execution error, if the workflow failed on that example
+
+## Visualization
+
+Render an interactive search tree:
+
+```bash
+python3 scripts/visualize_run.py artifacts/mmlu_pro
+```
+
+The script writes `tree.html` inside the selected artifact directory.
+
+## Output Artifacts
+
+Each experiment writes to one artifact root:
+
+```text
+artifacts/mmlu_pro/
+artifacts/math/
+artifacts/fullstack/
+```
+
+Typical contents:
+
+```text
+config.json
+scenario_descriptions.json
+seeder_output.json
+token_usage.json
+final_results.json
+generations/
+  g000.json
+  g001.json
+members/
+  <member_id>/
+    topology.json
+    member.json
+    <scenario_id>/
+      selection.json
+      final_score.json
+      candidates/
+        c0/
+          workflow.py
+          meta.json
+```
+
+Key files:
+
+- `config.json`: saved run settings, models, seeds, scenarios, and search limits.
+- `seeder_output.json`: generated initial topology candidates.
+- `scenario_descriptions.json`: grounded scenario descriptions when enabled.
+- `generations/g*.json`: ranked population snapshots.
+- `members/<member_id>/topology.json`: topology DSL and rationale.
+- `members/<member_id>/<scenario_id>/candidates/*/workflow.py`: compiled DSPy workflow code.
+- `members/<member_id>/<scenario_id>/selection.json`: selected candidate.
+- `members/<member_id>/<scenario_id>/final_score.json`: scenario score.
+- `final_results.json`: final ranked population.
+- `token_usage.json`: token accounting for generation, compilation, and execution.
+- `results/heldout_eval_*.txt`: held-out evaluation summary.
+- `results/heldout_eval_*.json`: held-out per-example predictions, labels, and scores.
+
+## Programmatic Use
 
 ```python
-from ReMAS.core.optimizer import RobustOptimizer
+from pathlib import Path
+
+from ReMAS.benchmark.mmlu_pro_benchmark import MMLUPro
 from ReMAS.core.llm import LLMConfig
+from ReMAS.core.optimizer import RobustOptimizer
+
+benchmark = MMLUPro()
 
 optimizer = RobustOptimizer(
-    topology_llm=LLMConfig(model="...", api_key="..."),
-    compiler_llm=LLMConfig(model="...", api_key="..."),
-    executor_lm_kwargs={"model": "...", "temperature": 1.0},
-    benchmark=MMLUPro(),
-    scenarios=scenarios,
+    topology_llm=LLMConfig(model="deepseek/deepseek-v4-flash", api_key="..."),
+    compiler_llm=LLMConfig(model="deepseek/deepseek-v4-flash", api_key="..."),
+    executor_lm_kwargs={
+        "model": "deepseek/deepseek-v4-flash",
+        "api_key": "...",
+        "base_url": "https://openrouter.ai/api/v1",
+        "temperature": 1.0,
+        "cache": False,
+    },
+    benchmark=benchmark,
+    scenarios=[],
     task_description="Answer academic multiple-choice questions.",
-    output_dir=Path("artifacts/mmlu_pro"),
-    initial_population_size=8,
+    output_dir=Path("artifacts/example"),
+    initial_population_size=3,
     generation_limit=10,
-    compilations_per_scenario=3,
-    fitness_threshold=1.0,
+    compilations_per_scenario=2,
     seed=42,
+    enable_prompt_optimization=False,
 )
 
 result = await optimizer.run()
 ```
 
----
+For normal paper experiments, prefer the scripts because they define the exact
+benchmark scenario slices and defaults.
 
-## Output Artifacts
+## Reproducibility Notes
 
-After a run, `artifacts/` contains:
-- `config.json`: Run hyperparameters and model settings.
-- `final_results.json`: Final population ranked by fitness.
-- `members/`: Directory per member containing:
-  - `topology.json`: DSL expression and rationale.
-  - `member.json`: Aggregate scores and metadata.
-  - `{scenario_id}/`: Best compiled `workflow.py` and evaluation details.
-- `generations/`: Snapshots of the population at each generation.
-- `token_usage.json`: Comprehensive token tracking across all stages.
+- The main experiment seed is controlled with `--seed`.
+- LLM structured-output calls can receive `--search-seed` when the provider supports it.
+- Benchmark data is loaded under `~/.ReMAS/data/` by default.
+- FullStackBench results depend on the configured sandbox endpoint.
+- Prompt optimization is disabled by default in all three experiment scripts.

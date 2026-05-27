@@ -4,7 +4,6 @@ import json
 import re
 from typing import Any, Type, TypeVar
 
-import httpx
 import openai
 from pydantic import BaseModel
 
@@ -17,7 +16,6 @@ class LLMConfig(BaseModel):
     base_url: str = "https://openrouter.ai/api/v1"
     temperature: float = 0.8
     max_retries: int = 3
-    ssl_verify: bool = True
     # OpenRouter provider routing, e.g. {"order": ["Groq"], "allow_fallbacks": False}
     provider: dict[str, Any] | None = None
     # OpenRouter reasoning config, e.g. {"effort": "high"}
@@ -44,7 +42,6 @@ class LLMClient:
             base_url=config.base_url,
             max_retries=config.max_retries,
             timeout=config.timeout,
-            http_client=httpx.AsyncClient(verify=config.ssl_verify),
         )
         self._config = config
         self._prompt_tokens = 0

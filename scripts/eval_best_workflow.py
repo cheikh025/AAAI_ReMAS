@@ -17,6 +17,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from ReMAS.core.logging_utils import configure_logging
 configure_logging(level=logging.WARNING, package_level=logging.DEBUG)
@@ -262,7 +264,11 @@ async def evaluate_scenario(
     rounds: list[dict] = []
     for r in range(1, eval_rounds + 1):
         runner._lm_kwargs["seed"] = r - 1
-        result = await runner.evaluate(workflow_code, queries, benchmark, scenario_id)
+        result, examples = await runner.evaluate_detailed(workflow_code, queries, benchmark, scenario_id)
+        examples = [
+            {"round": r, "query_index": idx, **record}
+            for idx, record in enumerate(examples)
+        ]
         n_success = result.n_examples - result.n_errors
         rounds.append(
             {
@@ -272,6 +278,7 @@ async def evaluate_scenario(
                 "n_success":  n_success,
                 "n_errors":   result.n_errors,
                 "avg_tokens": result.avg_tokens.total,
+                "examples":   examples,
             }
         )
 
@@ -324,6 +331,7 @@ def save_results(
     timestamp  = datetime.now().strftime("%Y%m%d_%H%M%S")
     model_slug = args.executor_model.replace("/", "_").replace(":", "_")
     out_file   = output_dir / f"heldout_eval_{experiment}_{model_slug}_{timestamp}.txt"
+    json_file  = out_file.with_suffix(".json")
 
     avg_score  = sum(v["score"]      for v in results.values()) / len(results)
     avg_tokens = sum(v["avg_tokens"] for v in results.values()) / len(results)
@@ -369,7 +377,33 @@ def save_results(
         )
         f.write("=" * 70 + "\n")
 
+    json_payload = {
+        "experiment": experiment,
+        "member_id": member_id,
+        "training_fitness": config.get("best_fitness", "n/a"),
+        "artifact_root": str(artifact_root),
+        "timestamp": timestamp,
+        "sampling_seed": args.seed,
+        "num_eval_queries": args.num_eval_queries,
+        "num_eval_rounds": args.num_eval_rounds,
+        "executor": {
+            "model": args.executor_model,
+            "base_url": args.executor_base_url,
+            "temperature": args.executor_temperature,
+            "max_tokens": args.executor_max_tokens,
+            "provider": args.executor_provider,
+            "reasoning": args.executor_reasoning,
+        },
+        "results": results,
+        "averages": {
+            "score": avg_score,
+            "avg_tokens": avg_tokens,
+        },
+    }
+    json_file.write_text(json.dumps(json_payload, indent=2, default=str), encoding="utf-8")
+
     print(f"\nResults saved to: {out_file}")
+    print(f"Detailed per-example results saved to: {json_file}")
     return out_file
 
 

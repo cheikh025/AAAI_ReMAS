@@ -24,52 +24,6 @@ class WorkflowValidationError(RuntimeError):
         self.traceback_text = traceback_text
 
 
-def _apply_pot_thread_safe_patch() -> None:
-    """
-    ProgramOfThought stores self.interpreter (a deno subprocess) and calls
-    shutdown() at the end of every forward() call, making the same instance
-    unusable on the next call. Concurrent threads also race on self.interpreter.
-
-    Fix: give each _execute_code call its own PythonInterpreter local variable
-    so no interpreter is ever shared across calls or threads. A no-op object
-    replaces self.interpreter so forward()'s shutdown() calls are harmless.
-    """
-    import json
-
-    from dspy.primitives.code_interpreter import FinalOutput
-    from dspy.primitives.python_interpreter import PythonInterpreter
-
-    class _NoOpInterpreter:
-        def shutdown(self) -> None:
-            pass
-
-    _orig_init = dspy.ProgramOfThought.__init__
-
-    def _init(self, signature, max_iters: int = 3, interpreter=None) -> None:
-        _orig_init(self, signature, max_iters, interpreter=_NoOpInterpreter())
-
-    def _execute_code(self, code: str):
-        if not code:
-            return None, "Error: Empty code before execution."
-        interp = PythonInterpreter()
-        try:
-            result = interp.execute(code)
-            if isinstance(result, FinalOutput):
-                result = result.output
-            return json.dumps(result), None
-        except Exception as e:
-            return None, str(e)
-        finally:
-            interp.shutdown()
-
-    dspy.ProgramOfThought.__init__ = _init
-    dspy.ProgramOfThought._execute_code = _execute_code
-    logger.debug("ProgramOfThought patched: per-call interpreter, thread-safe.")
-
-
-_apply_pot_thread_safe_patch()
-
-
 # ─── Result types ─────────────────────────────────────────────────────────────
 
 class AvgTokens(BaseModel):
@@ -161,6 +115,51 @@ def _run_one_with_trace(
         return None, None
 
 
+def _run_one_detailed(module: Any, example: dict, benchmark: Benchmark) -> dict[str, Any]:
+    """Run one example and return the prediction, label, score, and error status."""
+    example_id: Any = None
+    label: Any = None
+    kwargs: dict[str, Any] = {}
+    output_key = (benchmark.get_output_keys() or ["answer"])[0]
+    try:
+        example_id = benchmark.get_id(example)
+    except Exception:
+        example_id = example.get("id") if isinstance(example, dict) else None
+
+    try:
+        label = benchmark.get_label(example)
+        sig = inspect.signature(type(module).forward)
+        params = [p for p in sig.parameters if p != "self"]
+        kwargs = {p: example[p] for p in params if p in example}
+        pred = module(**kwargs)
+
+        pred_text = str(getattr(pred, output_key, pred))
+        evaluation = benchmark.evaluate(pred_text, label)
+        score = score_from_result(evaluation)
+        return {
+            "example_id": example_id,
+            "inputs": kwargs,
+            "label": label,
+            "output_key": output_key,
+            "prediction": pred_text,
+            "score": score,
+            "evaluation": evaluation,
+            "error": None,
+        }
+    except Exception as exc:
+        logger.debug("Example evaluation failed", exc_info=True)
+        return {
+            "example_id": example_id,
+            "inputs": kwargs,
+            "label": label,
+            "output_key": output_key,
+            "prediction": None,
+            "score": 0.0,
+            "evaluation": {},
+            "error": str(exc),
+        }
+
+
 # ─── Runner ───────────────────────────────────────────────────────────────────
 
 def _run_one_strict(module: Any, example: dict, benchmark: Benchmark) -> float:
@@ -220,6 +219,49 @@ class WorkflowRunner:
             return EvalResult(scenario_id=scenario_id, accuracy=0.0,
                               n_examples=n, n_errors=n, avg_tokens=zero)
         return await self._run(module, dataset, benchmark, scenario_id)
+
+    async def evaluate_detailed(
+        self,
+        workflow_code: str,
+        dataset: list[dict],
+        benchmark: Benchmark,
+        scenario_id: str = "",
+    ) -> tuple[EvalResult, list[dict[str, Any]]]:
+        """Evaluate compiled code and return per-example predictions and scores."""
+        n = len(dataset)
+        try:
+            module = load_workflow_class(workflow_code)()
+        except Exception as exc:
+            logger.exception("Failed to load workflow class for scenario '%s'", scenario_id)
+            zero = AvgTokens(prompt=0.0, completion=0.0, total=0.0)
+            records: list[dict[str, Any]] = []
+            for ex in dataset:
+                try:
+                    example_id = benchmark.get_id(ex)
+                except Exception:
+                    example_id = ex.get("id") if isinstance(ex, dict) else None
+                try:
+                    label = benchmark.get_label(ex)
+                except Exception:
+                    label = None
+                records.append(
+                    {
+                        "example_id": example_id,
+                        "inputs": {},
+                        "label": label,
+                        "output_key": (benchmark.get_output_keys() or ["answer"])[0],
+                        "prediction": None,
+                        "score": 0.0,
+                        "evaluation": {},
+                        "error": str(exc),
+                    }
+                )
+            return (
+                EvalResult(scenario_id=scenario_id, accuracy=0.0, n_examples=n, n_errors=n, avg_tokens=zero),
+                records,
+            )
+
+        return await self._run_detailed(module, dataset, benchmark, scenario_id)
 
     async def validate_workflow_code(
         self,
@@ -402,4 +444,48 @@ class WorkflowRunner:
                 completion=completion_total / divisor,
                 total=(prompt_total + completion_total) / divisor,
             ),
+        )
+
+    async def _run_detailed(
+        self,
+        module: Any,
+        dataset: list[dict],
+        benchmark: Benchmark,
+        scenario_id: str,
+    ) -> tuple[EvalResult, list[dict[str, Any]]]:
+        sem = asyncio.Semaphore(self._max_concurrent)
+        n = len(dataset)
+        run_lm = dspy.LM(**self._lm_kwargs)
+        module_class = type(module)
+
+        async def _one(ex: dict) -> dict[str, Any]:
+            m = module_class()
+            async with sem:
+                with dspy.context(lm=run_lm):
+                    return await asyncio.to_thread(_run_one_detailed, m, ex, benchmark)
+
+        history_before = len(run_lm.history)
+        records: list[dict[str, Any]] = list(await asyncio.gather(*[_one(ex) for ex in dataset]))
+        new_history = run_lm.history[history_before:]
+
+        n_errors = sum(1 for record in records if record.get("error") is not None)
+        accuracy = sum(float(record.get("score") or 0.0) for record in records) / n if n > 0 else 0.0
+
+        prompt_total = sum(h.get("usage", {}).get("prompt_tokens", 0) for h in new_history)
+        completion_total = sum(h.get("usage", {}).get("completion_tokens", 0) for h in new_history)
+        divisor = n or 1
+
+        return (
+            EvalResult(
+                scenario_id=scenario_id,
+                accuracy=accuracy,
+                n_examples=n,
+                n_errors=n_errors,
+                avg_tokens=AvgTokens(
+                    prompt=prompt_total / divisor,
+                    completion=completion_total / divisor,
+                    total=(prompt_total + completion_total) / divisor,
+                ),
+            ),
+            records,
         )
