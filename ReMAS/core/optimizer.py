@@ -53,7 +53,7 @@ class RobustOptimizer:
         final_eval_examples: int = 20,
         seed: int = 42,
         mutations_per_generation: int = 1,
-        token_budget: float = 2000.0,
+        token_budget: float = 4000.0,
         token_penalty_lambda: float = 0.25,
         enable_prompt_optimization: bool = True,
         enable_scenario_grounding: bool = True,
@@ -262,12 +262,17 @@ class RobustOptimizer:
                 if not parents:
                     break
 
+                explored = [
+                    (m.topology.topology, m.fitness)
+                    for m in self._population.members
+                ]
                 child_topologies = await asyncio.gather(
                     *[
                         self._mutator.mutate(
                             parent,
                             generation,
                             max_nodes=self._max_topology_nodes,
+                            explored=explored,
                         )
                         for parent in parents
                     ]

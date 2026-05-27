@@ -26,7 +26,16 @@ def _get_temperature(generation: int) -> float:
     return 0.5
 
 
-def _build_user_prompt(member: Member) -> str:
+def _format_explored(explored: list[tuple[str, float | None]]) -> str:
+    sorted_explored = sorted(explored, key=lambda x: x[1] or 0.0, reverse=True)
+    lines = []
+    for topology, fitness in sorted_explored:
+        fitness_str = f"{fitness:.2f}" if fitness is not None else "?"
+        lines.append(f"fitness={fitness_str}  {topology}")
+    return "\n".join(lines) if lines else "none"
+
+
+def _build_user_prompt(member: Member, explored: list[tuple[str, float | None]] | None = None) -> str:
     if member.fitness is None:
         overall_fitness = "not yet evaluated"
     else:
@@ -69,6 +78,7 @@ def _build_user_prompt(member: Member) -> str:
         parent_topology=member.topology.topology,
         overall_fitness=overall_fitness,
         scenario_results=scenario_results,
+        explored_topologies=_format_explored(explored or []),
     )
 
 
@@ -82,11 +92,17 @@ class TopologyMutator:
     def total_tokens(self) -> dict[str, int]:
         return self._llm.total_tokens()
 
-    async def mutate(self, member: Member, generation: int, max_nodes: int = 6) -> Topology:
+    async def mutate(
+        self,
+        member: Member,
+        generation: int,
+        max_nodes: int = 5,
+        explored: list[tuple[str, float | None]] | None = None,
+    ) -> Topology:
         self._config.temperature = _get_temperature(generation)
         out = await self._llm.call_structured(
             system=MUTATOR_SYSTEM.format(max_nodes=max_nodes),
-            user=_build_user_prompt(member),
+            user=_build_user_prompt(member, explored),
             response_format=_MutationOutput,
         )
         return Topology(topology=out.topology.strip(), structural_rationale=out.structural_rationale)

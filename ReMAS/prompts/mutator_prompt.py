@@ -90,6 +90,7 @@ HARD CONSTRAINTS
   appearance from left to right.
 - IDs must be unique and contiguous.
 
+In topology, write the DSL string of the topology you are proposing — not the parent topology shown above.
 In structural_rationale, explain the evidence-driven communication change.
 Do not describe concrete agent roles, prompts, field names, or scenario-specific
 node meanings.
@@ -107,6 +108,10 @@ OVERALL FITNESS: {overall_fitness}
 SCENARIO RESULTS
 {scenario_results}
 
-Analyze the evidence. Propose one improved topology and explain the
+ALREADY EXPLORED TOPOLOGIES
+{explored_topologies}
+
+Do not propose any topology listed above.
+Analyze the evidence. Propose one improved topology that has not already been explored, and explain the
 communication change in structural_rationale.
 """)

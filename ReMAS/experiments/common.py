@@ -20,7 +20,7 @@ def add_common_experiment_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--token-budget",
         type=float,
-        default=2000.0,
+        default=4000.0,
         help="Soft per-query token budget used in fitness penalty.",
     )
     parser.add_argument(

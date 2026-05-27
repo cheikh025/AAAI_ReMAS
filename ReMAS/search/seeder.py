@@ -39,7 +39,7 @@ class TopologySeeder:
         self,
         task: str,
         n: int = 8,
-        max_nodes: int = 6,
+        max_nodes: int = 5,
         max_retries: int = 3,
     ) -> list[Topology]:
         seen_fps: set[str] = set()
