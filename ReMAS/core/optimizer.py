@@ -4,7 +4,7 @@ import asyncio
 import random
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import dspy
 
@@ -53,6 +53,8 @@ class RobustOptimizer:
         final_eval_examples: int = 20,
         seed: int = 42,
         mutations_per_generation: int = 1,
+        token_budget: float = 2000.0,
+        token_penalty_lambda: float = 0.25,
         enable_prompt_optimization: bool = True,
         enable_scenario_grounding: bool = True,
         api_concurrency: int = 32,
@@ -75,6 +77,8 @@ class RobustOptimizer:
         self._benchmark = benchmark
         self._final_eval_examples = final_eval_examples
         self._mutations_per_generation = mutations_per_generation
+        self._token_budget = token_budget
+        self._token_penalty_lambda = token_penalty_lambda
         self._enable_prompt_optimization = enable_prompt_optimization
         self._seed = seed
         self._initial_population_size = initial_population_size
@@ -127,6 +131,23 @@ class RobustOptimizer:
         )
         self._population = Population(max_size=initial_population_size * 2)
 
+    def _member(
+        self,
+        topology,
+        *,
+        generation: int,
+        parent_id: str | None = None,
+        created_by: Literal["seed", "mutate", "crossover"] = "seed",
+    ) -> Member:
+        return Member(
+            topology=topology,
+            generation=generation,
+            parent_id=parent_id,
+            created_by=created_by,
+            token_budget=self._token_budget,
+            token_penalty_lambda=self._token_penalty_lambda,
+        )
+
     async def _compile_member(
         self,
         member: Member,
@@ -174,6 +195,8 @@ class RobustOptimizer:
                     "seed": self._seed,
                     "mutations_per_generation": self._mutations_per_generation,
                     "fitness_threshold": self._fitness_threshold,
+                    "token_budget": self._token_budget,
+                    "token_penalty_lambda": self._token_penalty_lambda,
                     "prompt_optimization_enabled": self._enable_prompt_optimization,
                     "api_concurrency": self._api_concurrency,
                 },
@@ -188,6 +211,7 @@ class RobustOptimizer:
                     pool,
                     min(self._final_eval_examples, len(pool)),
                 )
+            self._persistence.save_eval_data(eval_data)
 
             if self._describer is not None:
                 descriptions = await asyncio.gather(
@@ -214,7 +238,10 @@ class RobustOptimizer:
             )
             self._persistence.save_seeder_output(topologies)
 
-            seed_members = [Member(topology=topology, generation=0) for topology in topologies]
+            seed_members = [
+                self._member(topology=topology, generation=0)
+                for topology in topologies
+            ]
             for member in seed_members:
                 self._persistence.save_member(member)
 
@@ -246,7 +273,7 @@ class RobustOptimizer:
                     ]
                 )
                 children = [
-                    Member(
+                    self._member(
                         topology=topology,
                         generation=generation,
                         parent_id=parent.id,

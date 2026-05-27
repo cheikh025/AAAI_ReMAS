@@ -53,6 +53,20 @@ class PersistenceManager:
             ],
         )
 
+    def save_eval_data(self, eval_data: dict[str, list[dict]]) -> None:
+        """Persist the sampled per-scenario eval examples as one JSONL file.
+
+        One record per line: {"scenario_id": ..., <all original example fields>}.
+        Aggregated across the full scenario family so the entire run's training
+        slice is reproducible from a single file alongside config.json.
+        """
+        out_path = self._output_dir / "eval_data.jsonl"
+        with out_path.open("w", encoding="utf-8") as f:
+            for sid, examples in eval_data.items():
+                for ex in examples:
+                    record = {"scenario_id": sid, **ex}
+                    f.write(json.dumps(record, default=str, ensure_ascii=False) + "\n")
+
     def save_seeder_output(self, topologies: list[Topology]) -> None:
         _write_json(
             self._output_dir / "seeder_output.json",
@@ -128,7 +142,12 @@ class PersistenceManager:
             "parent_id": member.parent_id,
             "created_by": member.created_by,
             "fitness": member.fitness,
+            "raw_accuracy": member.raw_accuracy,
             "avg_tokens": member.avg_tokens,
+            "token_budget": member.token_budget,
+            "token_penalty_lambda": member.token_penalty_lambda,
+            "token_budget_violation": member.token_budget_violation,
+            "token_penalty": member.token_penalty,
             "completed_scenarios": sorted(member.scores.keys()),
             "total_scenarios": len(self._scenarios),
             "scenarios": {

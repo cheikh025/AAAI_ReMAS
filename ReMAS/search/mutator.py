@@ -27,7 +27,22 @@ def _get_temperature(generation: int) -> float:
 
 
 def _build_user_prompt(member: Member) -> str:
-    overall_fitness = f"{member.fitness:.2f}" if member.fitness is not None else "not yet evaluated"
+    if member.fitness is None:
+        overall_fitness = "not yet evaluated"
+    else:
+        budget = (
+            f"{member.token_budget:.0f}"
+            if member.token_budget is not None
+            else "none"
+        )
+        overall_fitness = (
+            f"{member.fitness:.2f} "
+            f"(raw accuracy={member.raw_accuracy or 0.0:.2f}, "
+            f"avg tokens/query={member.avg_tokens:.1f}, "
+            f"token budget={budget}, "
+            f"penalty lambda={member.token_penalty_lambda:.2f}, "
+            f"token penalty={member.token_penalty:.3f})"
+        )
 
     if not member.compiled:
         scenario_results = "No compilation data available yet."
@@ -39,9 +54,12 @@ def _build_user_prompt(member: Member) -> str:
         parts = []
         for sid in scenario_ids:
             out = member.compiled[sid]
-            score_str = f"{member.scores[sid].accuracy:.2f}" if sid in member.scores else "not evaluated"
+            score = member.scores.get(sid)
+            score_str = f"{score.accuracy:.2f}" if score is not None else "not evaluated"
+            token_str = f"{score.avg_tokens.total:.1f}" if score is not None else "not evaluated"
             parts.append(
                 f"--- {sid} | score: {score_str} ---\n"
+                f"Average tokens/query: {token_str}\n\n"
                 f"Node roles:\n{out.node_roles}\n\n"
                 f"Compilation rationale:\n{out.compilation_rationale}\n"
             )

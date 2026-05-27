@@ -17,6 +17,18 @@ def add_common_experiment_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-topology-nodes", type=int, default=5)
     parser.add_argument("--final-eval-examples", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--token-budget",
+        type=float,
+        default=2000.0,
+        help="Soft per-query token budget used in fitness penalty.",
+    )
+    parser.add_argument(
+        "--token-penalty-lambda",
+        type=float,
+        default=0.25,
+        help="Penalty weight for normalized token-budget violations.",
+    )
     parser.add_argument("--enable-prompt-optimization", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--enable-scenario-grounding", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument(
@@ -37,7 +49,7 @@ def add_common_llm_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--search-seed", type=int, default=None)
     parser.add_argument("--optimizer-base-url", default="https://openrouter.ai/api/v1")
     parser.add_argument("--optimizer-provider", type=json.loads, default={"order": ["alibaba", "deepseek"], "allow_fallbacks": True})
-    parser.add_argument("--optimizer-reasoning", type=json.loads, default={"effort": "medium"})
+    parser.add_argument("--optimizer-reasoning", type=json.loads, default={"effort": "high"})
 
     parser.add_argument("--executor-model", default="deepseek/deepseek-v4-flash")
     parser.add_argument("--executor-base-url", default="https://openrouter.ai/api/v1")
@@ -119,6 +131,10 @@ def print_run_header(
         f"  |  Eval examples={args.final_eval_examples}"
         f"  |  seed={args.seed}"
     )
+    print(
+        f"  Token budget   : {args.token_budget:g}"
+        f"  |  penalty lambda={args.token_penalty_lambda:g}"
+    )
     print(f"  Prompt optimization : {'on' if args.enable_prompt_optimization else 'off'}")
     print("═" * 64)
 
@@ -129,6 +145,8 @@ def print_run_summary(result: Any, output_dir: Path, score_width: int) -> None:
     print("═" * 64)
     print(f"  Generations reached : {result.generation_reached}")
     print(f"  Best fitness        : {result.best_member.fitness or 0.0:.4f}")
+    print(f"  Best raw accuracy   : {result.best_member.raw_accuracy or 0.0:.4f}")
+    print(f"  Best avg tokens     : {result.best_member.avg_tokens:.1f}")
     print(f"  Best member id      : {result.best_member.id}")
     print(f"  Best topology       : {result.best_member.topology.topology}")
     print("\n  Per-scenario scores:")
@@ -169,6 +187,8 @@ def save_population_report(
         f"Children/gen  : {args.mutations_per_generation}",
         f"Compilations  : {args.compilations_per_scenario}",
         f"Eval examples : {args.final_eval_examples}",
+        f"Token budget  : {args.token_budget:g}",
+        f"Token penalty : {args.token_penalty_lambda:g}",
         f"{scenario_label:<14}: {scenario_values}",
         "",
         "─" * 60,
@@ -177,7 +197,13 @@ def save_population_report(
     ]
 
     for rank, member in enumerate(sorted_pop, 1):
-        lines.append(f"\n#{rank}  id={member.id}  fitness={member.fitness or 0.0:.4f}  gen={member.generation}")
+        lines.append(
+            f"\n#{rank}  id={member.id}  fitness={member.fitness or 0.0:.4f}"
+            f"  raw_accuracy={member.raw_accuracy or 0.0:.4f}"
+            f"  avg_tokens={member.avg_tokens:.1f}"
+            f"  token_penalty={member.token_penalty:.4f}"
+            f"  gen={member.generation}"
+        )
         lines.append(f"    topology: {member.topology.topology}")
         for sid, result in member.scores.items():
             lines.append(f"    {sid:<{score_width}} accuracy={result.accuracy:.4f}  errors={result.n_errors}")

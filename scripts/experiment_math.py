@@ -115,6 +115,8 @@ async def main() -> None:
         final_eval_examples=args.final_eval_examples,
         seed=args.seed,
         mutations_per_generation=args.mutations_per_generation,
+        token_budget=args.token_budget,
+        token_penalty_lambda=args.token_penalty_lambda,
         enable_prompt_optimization=args.enable_prompt_optimization,
         enable_scenario_grounding=args.enable_scenario_grounding,
         api_concurrency=args.api_concurrency,

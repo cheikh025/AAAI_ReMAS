@@ -18,6 +18,8 @@ class Member(BaseModel):
     parent_id: str | None = None
     created_by: Literal["seed", "mutate", "crossover"] = "seed"
     id: str = Field(default_factory=lambda: uuid.uuid4().hex[:8])
+    token_budget: float | None = None
+    token_penalty_lambda: float = 0.0
 
     compiled: dict[str, CompilerOutput] = Field(default_factory=dict)
     scores: dict[str, EvalResult] = Field(default_factory=dict)
@@ -25,7 +27,7 @@ class Member(BaseModel):
     model_config = {"arbitrary_types_allowed": True}
 
     @property
-    def fitness(self) -> float | None:
+    def raw_accuracy(self) -> float | None:
         if not self.scores:
             return None
         return mean(r.accuracy for r in self.scores.values())
@@ -35,6 +37,23 @@ class Member(BaseModel):
         if not self.scores:
             return 0.0
         return mean(r.avg_tokens.total for r in self.scores.values())
+
+    @property
+    def token_budget_violation(self) -> float:
+        if not self.token_budget or self.token_budget <= 0:
+            return 0.0
+        return max(0.0, self.avg_tokens - self.token_budget) / self.token_budget
+
+    @property
+    def token_penalty(self) -> float:
+        return self.token_penalty_lambda * self.token_budget_violation
+
+    @property
+    def fitness(self) -> float | None:
+        accuracy = self.raw_accuracy
+        if accuracy is None:
+            return None
+        return accuracy - self.token_penalty
 
     @property
     def total_tokens_spent(self) -> float:
@@ -80,7 +99,9 @@ class Population:
         evaled = self.evaluated
         if not evaled:
             return None
-        weights = [m.fitness or 0.0 for m in evaled]
+        weights = [max(m.fitness or 0.0, 0.0) for m in evaled]
+        if sum(weights) == 0:
+            return random.choice(evaled)
         return random.choices(evaled, weights=weights, k=1)[0]
 
     def select_parents(self, n: int) -> list[Member]:
@@ -91,8 +112,12 @@ class Population:
         n = min(n, len(pool))
         selected: list[Member] = []
         for _ in range(n):
-            weights = [m.fitness or 0.0 for m in pool]
-            chosen = random.choices(pool, weights=weights, k=1)[0]
+            weights = [max(m.fitness or 0.0, 0.0) for m in pool]
+            chosen = (
+                random.choices(pool, weights=weights, k=1)[0]
+                if sum(weights) > 0
+                else random.choice(pool)
+            )
             selected.append(chosen)
             pool.remove(chosen)
         return selected
