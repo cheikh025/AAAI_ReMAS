@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from ReMAS.benchmark.benchmark import Benchmark
 from ReMAS.core.llm import LLMClient, LLMConfig
 from ReMAS.evaluate.utils import load_workflow_class, score_from_result
+from ReMAS.execution.agent import LLMAgent, TraceCollector
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +47,13 @@ class EvalResult(BaseModel):
 @dataclass
 class FailureTrace:
     inputs: dict
-    prediction: str
-    label: str
+    prediction: str | None
+    label: Any
+    evaluation: dict[str, Any]
+    extracted_prediction: str | None
+    extracted_label: str | None
+    error: str | None
+    trace: list[dict[str, Any]]
 
 
 # ─── Per-example execution ────────────────────────────────────────────────────
@@ -63,6 +69,28 @@ def _extract_output(out: Any, output_key: str) -> str:
             return str(out[output_key])
         return str(out)
     return str(out)
+
+
+def _extract_benchmark_answer(benchmark: Benchmark, text: Any) -> str | None:
+    if text is None:
+        return None
+    for method_name in ("extract_answer", "extract_answer_letter"):
+        method = getattr(benchmark, method_name, None)
+        if not callable(method):
+            continue
+        try:
+            extracted = method(str(text))
+        except Exception:
+            continue
+        if extracted is not None:
+            return str(extracted)
+    return None
+
+
+def _bind_trace(workflow: Any, collector: TraceCollector) -> None:
+    for name, value in vars(workflow).items():
+        if isinstance(value, LLMAgent):
+            value.bind_trace(collector, name)
 
 
 async def _run_one(
@@ -81,11 +109,13 @@ async def _run_one(
 
     label: Any = None
     kwargs: dict[str, Any] = {}
+    collector = TraceCollector()
     try:
         label = benchmark.get_label(example)
         params = _forward_params(workflow_class)
         kwargs = {p: example[p] for p in params if p in example}
         workflow = workflow_class(lm=client)
+        _bind_trace(workflow, collector)
         out = await workflow.forward(**kwargs)
         pred_text = _extract_output(out, output_key)
         evaluation = benchmark.evaluate(pred_text, label)
@@ -96,9 +126,12 @@ async def _run_one(
             "label": label,
             "output_key": output_key,
             "prediction": pred_text,
+            "extracted_prediction": _extract_benchmark_answer(benchmark, pred_text),
+            "extracted_label": _extract_benchmark_answer(benchmark, label),
             "score": score,
             "evaluation": evaluation,
             "error": None,
+            "trace": collector.to_list(),
         }
     except Exception as exc:
         logger.debug("Example evaluation failed", exc_info=True)
@@ -108,9 +141,12 @@ async def _run_one(
             "label": label,
             "output_key": output_key,
             "prediction": None,
+            "extracted_prediction": None,
+            "extracted_label": _extract_benchmark_answer(benchmark, label),
             "score": 0.0,
             "evaluation": {},
             "error": str(exc),
+            "trace": collector.to_list(),
         }
 
 
@@ -144,11 +180,16 @@ async def _run_one_strict(
 
 
 def _trace_from_record(record: dict[str, Any]) -> FailureTrace | None:
-    if record["error"] is None and record["score"] == 0:
+    if record["error"] is not None or float(record.get("score", 0.0)) < 1.0:
         return FailureTrace(
             inputs=record["inputs"],
-            prediction=record["prediction"] or "",
+            prediction=record["prediction"],
             label=record["label"],
+            evaluation=record.get("evaluation", {}),
+            extracted_prediction=record.get("extracted_prediction"),
+            extracted_label=record.get("extracted_label"),
+            error=record.get("error"),
+            trace=record.get("trace", []),
         )
     return None
 
@@ -292,9 +333,12 @@ class WorkflowRunner:
                     "label": label,
                     "output_key": output_key,
                     "prediction": None,
+                    "extracted_prediction": None,
+                    "extracted_label": _extract_benchmark_answer(benchmark, label),
                     "score": 0.0,
                     "evaluation": {},
                     "error": str(exc),
+                    "trace": [],
                 })
             return self._zero_result(scenario_id, n), records
 

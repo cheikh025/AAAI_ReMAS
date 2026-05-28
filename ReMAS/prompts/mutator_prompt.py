@@ -109,9 +109,10 @@ SCENARIO RESULTS
 {scenario_results}
 
 ALREADY EXPLORED TOPOLOGIES
+These topologies were already tried. Do not output any of them.
+Use this list only as a duplicate-avoidance blacklist, not as evidence for your diagnosis.
 {explored_topologies}
 
-Do not propose any topology listed above.
-Analyze the evidence. Propose one improved topology that has not already been explored, and explain the
-communication change in structural_rationale.
+Propose one topology not listed above. Base the rationale on the parent evidence,
+not on explored-list patterns.
 """)

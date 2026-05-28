@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ReMAS.benchmark.benchmark import Benchmark
-from ReMAS.compile.compiler import CompilerOutput, TopologyCompiler
+from ReMAS.compile.compiler import CompilerOutput, TopologyCompiler, format_failure_traces
 from ReMAS.core.topology import Topology
 from ReMAS.evaluate.runner import EvalResult, FailureTrace, WorkflowRunner, WorkflowValidationError
 
@@ -110,12 +110,14 @@ class CompilationSelector:
         best_idx: int,
         quick_results: list[EvalResult] | None = None,
         skipped: bool = False,
+        skip_reason: str | None = None,
     ) -> None:
         _write_json(
             scenario_dir / "selection.json",
             {
                 "selected_candidate": _candidate_name(best_idx),
                 "selection_skipped": skipped,
+                "selection_skip_reason": skip_reason,
                 "candidates": (
                     [
                         {
@@ -123,12 +125,30 @@ class CompilationSelector:
                             "accuracy": result.accuracy,
                             "n_errors": result.n_errors,
                             "n_examples": result.n_examples,
+                            "avg_tokens_total": result.avg_tokens.total,
                         }
                         for i, result in enumerate(quick_results or [])
                     ]
                 ),
             },
         )
+
+    def _save_refiner_traces(
+        self,
+        scenario_dir: Path,
+        index: int,
+        traces: list[FailureTrace],
+    ) -> None:
+        if not traces:
+            return
+        candidate_dir = self._candidate_dir(scenario_dir, index)
+        candidate_dir.mkdir(parents=True, exist_ok=True)
+        trace_text = format_failure_traces(traces).strip()
+        if trace_text:
+            (candidate_dir / "refiner_traces.txt").write_text(
+                trace_text + "\n",
+                encoding="utf-8",
+            )
 
     async def _compile_validated(
         self,
@@ -233,9 +253,16 @@ class CompilationSelector:
                 parent_score=parent_score_val,
             )
             self._save_candidate(scenario_dir, 0, out)
-            self._save_selection(scenario_dir, 0, skipped=True)
             result = await self._runner.evaluate(
                 out.workflow_code, eval_data, bench, scenario["id"]
+            )
+            self._save_candidate(scenario_dir, 0, out, result)
+            self._save_selection(
+                scenario_dir,
+                0,
+                [result],
+                skipped=True,
+                skip_reason="single_candidate",
             )
             _write_json(scenario_dir / "final_score.json", result.model_dump())
             return out, result
@@ -271,6 +298,21 @@ class CompilationSelector:
             step_results.append(eval_result)
             self._save_candidate(scenario_dir, i, out, eval_result)
 
+            if i == 0 and eval_result.accuracy == 1.0:
+                result = eval_result.model_copy(update={"loser_selection_tokens": 0.0})
+                self._save_selection(
+                    scenario_dir,
+                    0,
+                    step_results,
+                    skipped=True,
+                    skip_reason="perfect_c0",
+                )
+                _write_json(scenario_dir / "final_score.json", result.model_dump())
+                return out, result
+
+            if i < D - 1:
+                self._save_refiner_traces(scenario_dir, i, current_traces)
+
             if i > 0:
                 prev_acc = step_results[i - 1].accuracy
                 if eval_result.accuracy > prev_acc:
@@ -286,13 +328,21 @@ class CompilationSelector:
                     "outcome": outcome,
                 })
 
-        best_idx = max(range(D), key=lambda i: (step_results[i].accuracy, i))
+        best_idx = max(
+            range(len(step_results)),
+            key=lambda i: (
+                step_results[i].accuracy,
+                -step_results[i].n_errors,
+                -step_results[i].avg_tokens.total,
+                -i,
+            ),
+        )
         best_compilation = step_compilations[best_idx]
         winner_result = step_results[best_idx]
 
         loser_tokens = sum(
             step_results[i].avg_tokens.total * step_results[i].n_examples
-            for i in range(D)
+            for i in range(len(step_results))
             if i != best_idx
         )
         result = winner_result.model_copy(

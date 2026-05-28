@@ -47,7 +47,7 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--experiment", default="mmlu_pro", choices=["mmlu_pro", "math", "fullstack"])
     parser.add_argument("--num-eval-queries", type=int, default=100)
-    parser.add_argument("--num-eval-rounds", type=int, default=3)
+    parser.add_argument("--num-eval-rounds", type=int, default=1)
     parser.add_argument("--max-concurrent", type=int, default=50)
     parser.add_argument(
         "--api-concurrency",
@@ -253,6 +253,11 @@ def _format_count(value: float | int) -> str:
     return str(int(value)) if value.is_integer() else f"{value:.1f}"
 
 
+def _drop_execution_trace(record: dict) -> dict:
+    """Keep held-out eval JSON compact; refinement traces are saved elsewhere."""
+    return {key: value for key, value in record.items() if key != "trace"}
+
+
 async def evaluate_scenario(
     workflow_code: str,
     queries: list[dict],
@@ -276,7 +281,7 @@ async def evaluate_scenario(
         runner._executor_config.seed = r - 1
         result, examples = await runner.evaluate_detailed(workflow_code, queries, benchmark, scenario_id)
         examples = [
-            {"round": r, "query_index": idx, **record}
+            {"round": r, "query_index": idx, **_drop_execution_trace(record)}
             for idx, record in enumerate(examples)
         ]
         n_success = result.n_examples - result.n_errors

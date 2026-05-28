@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any, Type, TypeVar
 
+from json_repair import repair_json
 import openai
 from pydantic import BaseModel
 
@@ -34,7 +35,9 @@ class LLMClient:
 
       Tier 1 — beta.chat.completions.parse  (OpenAI / OpenRouter native structured output)
       Tier 2 — json_object mode + model_validate  (most local models: Ollama, vLLM, LM Studio)
+      Tier 2b — local JSON syntax repair if json_object output is malformed
       Tier 3 — plain text + JSON block extraction  (maximum compatibility fallback)
+      Tier 3b — local JSON syntax repair if extracted JSON is malformed
 
     The execution stack builds one client per evaluation — see evaluate/runner.py.
     """
@@ -77,6 +80,13 @@ class LLMClient:
         if start != -1 and end > start:
             return text[start:end]
         raise ValueError(f"No JSON object found in model response: {text[:300]}")
+
+    @staticmethod
+    def _loads_or_repair(raw: str) -> Any:
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return repair_json(raw, return_objects=True, skip_json_loads=True)
 
     async def call_structured(self, system: str, user: str, response_format: Type[T]) -> T:
         messages = [
@@ -125,7 +135,8 @@ class LLMClient:
                     **token_kwargs,
                 )
                 self._track_usage(response)
-                return response_format.model_validate(json.loads(response.choices[0].message.content))
+                obj = self._loads_or_repair(response.choices[0].message.content)
+                return response_format.model_validate(obj)
             except Exception:
                 pass
 
@@ -140,7 +151,8 @@ class LLMClient:
             )
             self._track_usage(response)
             raw = self._extract_json_block(response.choices[0].message.content)
-            return response_format.model_validate(json.loads(raw))
+            obj = self._loads_or_repair(raw)
+            return response_format.model_validate(obj)
 
     def total_tokens(self) -> dict[str, int]:
         total = self._prompt_tokens + self._completion_tokens

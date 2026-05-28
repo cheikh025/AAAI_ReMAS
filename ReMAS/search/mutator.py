@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import asyncio
+import re
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -26,16 +27,24 @@ def _get_temperature(generation: int) -> float:
     return 0.5
 
 
+def _fingerprint(topology: str) -> str:
+    normalized = re.sub(r"\s+", "", topology.lower().strip())
+    return re.sub(r"n\d+", "", normalized)
+
+
 def _format_explored(explored: list[tuple[str, float | None]]) -> str:
-    sorted_explored = sorted(explored, key=lambda x: x[1] or 0.0, reverse=True)
-    lines = []
-    for topology, fitness in sorted_explored:
-        fitness_str = f"{fitness:.2f}" if fitness is not None else "?"
-        lines.append(f"fitness={fitness_str}  {topology}")
+    unique: dict[str, str] = {}
+    for topology, _fitness in explored:
+        unique.setdefault(_fingerprint(topology), topology)
+    lines = sorted(unique.values())
     return "\n".join(lines) if lines else "none"
 
 
-def _build_user_prompt(member: Member, explored: list[tuple[str, float | None]] | None = None) -> str:
+def _build_user_prompt(
+    member: Member,
+    explored: list[tuple[str, float | None]] | None = None,
+    retry_feedback: str | None = None,
+) -> str:
     if member.fitness is None:
         overall_fitness = "not yet evaluated"
     else:
@@ -74,12 +83,19 @@ def _build_user_prompt(member: Member, explored: list[tuple[str, float | None]] 
             )
         scenario_results = "\n".join(parts)
 
-    return MUTATOR_USER.format(
+    prompt = MUTATOR_USER.format(
         parent_topology=member.topology.topology,
         overall_fitness=overall_fitness,
         scenario_results=scenario_results,
         explored_topologies=_format_explored(explored or []),
     )
+    if retry_feedback:
+        prompt += f"\n\nRETRY NOTE\n{retry_feedback}\n"
+    return prompt
+
+
+def _explored_fingerprints(explored: list[tuple[str, float | None]] | None) -> set[str]:
+    return {_fingerprint(topology) for topology, _fitness in explored or []}
 
 
 class TopologyMutator:
@@ -98,11 +114,32 @@ class TopologyMutator:
         generation: int,
         max_nodes: int = 5,
         explored: list[tuple[str, float | None]] | None = None,
+        max_duplicate_attempts: int = 3,
     ) -> Topology:
         self._config.temperature = _get_temperature(generation)
-        out = await self._llm.call_structured(
-            system=MUTATOR_SYSTEM.format(max_nodes=max_nodes),
-            user=_build_user_prompt(member, explored),
-            response_format=_MutationOutput,
+        forbidden = _explored_fingerprints(explored)
+        retry_feedback: str | None = None
+        last_topology = ""
+
+        for _attempt in range(max_duplicate_attempts):
+            out = await self._llm.call_structured(
+                system=MUTATOR_SYSTEM.format(max_nodes=max_nodes),
+                user=_build_user_prompt(member, explored, retry_feedback),
+                response_format=_MutationOutput,
+            )
+            topology = out.topology.strip()
+            last_topology = topology
+            if _fingerprint(topology) not in forbidden:
+                return Topology(
+                    topology=topology,
+                    structural_rationale=out.structural_rationale,
+                )
+            retry_feedback = (
+                "Your previous topology was already explored. "
+                "Output a structurally different topology."
+            )
+
+        raise RuntimeError(
+            "Mutator returned an already explored topology after "
+            f"{max_duplicate_attempts} attempt(s): {last_topology}"
         )
-        return Topology(topology=out.topology.strip(), structural_rationale=out.structural_rationale)
