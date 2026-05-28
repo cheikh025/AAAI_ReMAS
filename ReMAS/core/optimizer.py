@@ -297,7 +297,6 @@ class RobustOptimizer:
             "prompt_tokens":     exec_prompt,
             "completion_tokens": exec_completion,
             "total":             exec_prompt + exec_completion,
-            "note": "final eval only; compilation-selection evals excluded",
         }
 
         total_tok = {
