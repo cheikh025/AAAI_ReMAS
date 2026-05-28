@@ -108,6 +108,7 @@ python3 scripts/experiment_fullstack.py
 Useful shared options:
 
 ```bash
+--seed-population-size
 --population-size
 --generation-limit
 --mutations-per-generation
@@ -120,6 +121,9 @@ Useful shared options:
 --enable-scenario-grounding / --no-enable-scenario-grounding
 --enable-prompt-optimization / --no-enable-prompt-optimization
 ```
+
+`--seed-population-size` controls how many initial seed topologies are generated.
+`--population-size` controls how many evaluated members are retained.
 
 Prompt optimization defaults to off:
 
@@ -234,7 +238,8 @@ optimizer = RobustOptimizer(
     scenarios=[],
     task_description="Answer academic multiple-choice questions.",
     output_dir=Path("artifacts/example"),
-    initial_population_size=3,
+    seed_population_size=3,
+    population_size=5,
     generation_limit=10,
     compilations_per_scenario=2,
     seed=42,

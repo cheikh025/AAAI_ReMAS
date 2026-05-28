@@ -42,7 +42,8 @@ class RobustOptimizer:
         scenarios: list[dict],
         task_description: str,
         output_dir: Path,
-        initial_population_size: int = 8,
+        seed_population_size: int = 8,
+        population_size: int = 16,
         max_topology_nodes: int = 5,
         compilations_per_scenario: int = 3,
         generation_limit: int = 10,
@@ -67,7 +68,14 @@ class RobustOptimizer:
         self._token_penalty_lambda = token_penalty_lambda
         self._enable_prompt_optimization = enable_prompt_optimization
         self._seed = seed
-        self._initial_population_size = initial_population_size
+        if seed_population_size < 1:
+            raise ValueError("seed_population_size must be at least 1.")
+        if population_size < 1:
+            raise ValueError("population_size must be at least 1.")
+        if population_size < seed_population_size:
+            raise ValueError("population_size must be at least seed_population_size.")
+        self._seed_population_size = seed_population_size
+        self._population_size = population_size
         self._max_topology_nodes = max_topology_nodes
         self._compilations_per_scenario = compilations_per_scenario
         self._topology_llm = topology_llm
@@ -97,7 +105,7 @@ class RobustOptimizer:
             benchmark=benchmark,
             compilations_per_scenario=compilations_per_scenario,
         )
-        self._population = Population(max_size=initial_population_size * 2)
+        self._population = Population(max_size=population_size)
 
     def _member(
         self,
@@ -154,7 +162,8 @@ class RobustOptimizer:
                 "executor_model": self._executor_model,
                 "task_description": self._task_description,
                 "scenarios": [s["id"] for s in self._scenarios],
-                "initial_population_size": self._initial_population_size,
+                "seed_population_size": self._seed_population_size,
+                "population_size": self._population_size,
                 "max_topology_nodes": self._max_topology_nodes,
                 "compilations_per_scenario": self._compilations_per_scenario,
                 "generation_limit": self._generation_limit,
@@ -200,7 +209,7 @@ class RobustOptimizer:
 
         topologies = await self._seeder.seed(
             self._task_description,
-            n=self._population.max_size // 2,
+            n=self._seed_population_size,
             max_nodes=self._max_topology_nodes,
         )
         self._persistence.save_seeder_output(topologies)
