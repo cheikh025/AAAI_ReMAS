@@ -16,7 +16,7 @@ This DSL describes only workflow topology: execution order, branching,
 routing, repetition, aggregation points, and allowed communication paths.
 
 It does not define agent roles, prompts, field names, or message schemas.
-Those are chosen later when the fixed topology is turned into a runnable DSPy
+Those are chosen later when the fixed topology is turned into a runnable
 workflow for a specific scenario.
 
 Because the topology must be reusable across scenarios, node IDs must stay
@@ -455,6 +455,10 @@ Duplicate node ID:
 
 Task or agent role names instead of anonymous IDs:
   seq(node(Planner, cot), node(Verifier, predict))
+
+Reduce with only one upstream node (reduce requires multiple active upstream outputs):
+  seq(node(N1, cot), node(N2, reduce))
+  route(node(N1, predict), seq(node(N2, cot), node(N3, reduce)), node(N4, predict))
 """)
 
 
@@ -474,7 +478,7 @@ DSL2_CORE_SPEC = _join(
 )
 
 # Stage 1 prompt block for topology generation and mutation. Used by the seeder
-# and mutator, where the model should design structure but not compile DSPy code.
+# and mutator, where the model should design structure but not compile workflow code.
 DSL2_SEARCH_SPEC = _join(
     DSL2_CORE_SPEC,
     DSL2_VALID_EXAMPLES,
@@ -482,7 +486,7 @@ DSL2_SEARCH_SPEC = _join(
 )
 
 # Workflow-design prompt block. Used when the model must preserve the provided
-# topology exactly and turn it into executable DSPy dataflow. It intentionally
+# topology exactly and turn it into executable dataflow. It intentionally
 # omits topology examples so the model does not copy example shapes instead of
 # the fixed input topology.
 DSL2_COMPILER_SPEC = _join(

@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ReMAS.core.llm import LLMConfig
 from ReMAS.core.logging_utils import configure_logging
 configure_logging(level=logging.WARNING, package_level=logging.DEBUG)
 
@@ -257,8 +258,7 @@ async def evaluate_scenario(
     queries: list[dict],
     benchmark,
     scenario_id: str,
-    executor_lm_kwargs: dict,
-    max_concurrent: int,
+    executor_llm: LLMConfig,
     eval_rounds: int,
     api_sem: asyncio.Semaphore | None = None,
 ) -> dict:
@@ -268,13 +268,12 @@ async def evaluate_scenario(
         raise ValueError("eval_rounds must be at least 1.")
 
     runner = WorkflowRunner(
-        lm_kwargs=executor_lm_kwargs,
-        max_concurrent=max_concurrent,
+        executor_config=executor_llm,
         api_sem=api_sem,
     )
     rounds: list[dict] = []
     for r in range(1, eval_rounds + 1):
-        runner._lm_kwargs["seed"] = r - 1
+        runner._executor_config.seed = r - 1
         result, examples = await runner.evaluate_detailed(workflow_code, queries, benchmark, scenario_id)
         examples = [
             {"round": r, "query_index": idx, **record}
@@ -435,22 +434,15 @@ async def main() -> None:
     member_id      = best_member["id"]
     scenario_ids: list[str] = config.get("scenarios", [])
 
-    executor_lm_kwargs: dict = {
-        "model":       args.executor_model,
-        "api_key":     api_key,
-        "base_url":    args.executor_base_url,
-        "temperature": args.executor_temperature,
-        "cache":       False,
-    }
-    _extra: dict = {}
-    if args.executor_provider is not None:
-        _extra["provider"] = args.executor_provider
-    if args.executor_reasoning is not None:
-        _extra["reasoning"] = args.executor_reasoning
-    if _extra:
-        executor_lm_kwargs["extra_body"] = _extra
-    if args.executor_max_tokens is not None:
-        executor_lm_kwargs["max_tokens"] = args.executor_max_tokens
+    executor_llm = LLMConfig(
+        model=args.executor_model,
+        api_key=api_key,
+        base_url=args.executor_base_url,
+        temperature=args.executor_temperature,
+        max_tokens=args.executor_max_tokens,
+        provider=args.executor_provider,
+        reasoning=args.executor_reasoning,
+    )
 
     print("=" * 70)
     print(f"HELD-OUT EVALUATION  —  {args.experiment.upper()}")
@@ -497,14 +489,13 @@ async def main() -> None:
             continue
 
         results[sid] = await evaluate_scenario(
-            workflow_code      = workflow_code,
-            queries            = queries,
-            benchmark          = benchmark,
-            scenario_id        = sid,
-            executor_lm_kwargs = executor_lm_kwargs,
-            max_concurrent     = args.max_concurrent,
-            eval_rounds        = args.num_eval_rounds,
-            api_sem            = api_sem,
+            workflow_code = workflow_code,
+            queries       = queries,
+            benchmark     = benchmark,
+            scenario_id   = sid,
+            executor_llm  = executor_llm,
+            eval_rounds   = args.num_eval_rounds,
+            api_sem       = api_sem,
         )
 
     avg_score  = sum(v["score"]      for v in results.values()) / max(len(results), 1)

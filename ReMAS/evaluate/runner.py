@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import inspect
@@ -8,10 +8,10 @@ import traceback
 from dataclasses import dataclass
 from typing import Any
 
-import dspy
 from pydantic import BaseModel
 
 from ReMAS.benchmark.benchmark import Benchmark
+from ReMAS.core.llm import LLMClient, LLMConfig
 from ReMAS.evaluate.utils import load_workflow_class, score_from_result
 
 logger = logging.getLogger(__name__)
@@ -52,66 +52,42 @@ class FailureTrace:
 
 # ─── Per-example execution ────────────────────────────────────────────────────
 
-def _run_one(module: Any, example: dict, benchmark: Benchmark) -> float | None:
-    """Sync — called via asyncio.to_thread."""
-    try:
-        sig = inspect.signature(type(module).forward)
-        params = [p for p in sig.parameters if p != "self"]
-        kwargs = {p: example[p] for p in params if p in example}
-        pred = module(**kwargs)
-
-        output_key = (benchmark.get_output_keys() or ["answer"])[0]
-        pred_text = str(getattr(pred, output_key, pred))
-
-        label = benchmark.get_label(example)
-        result = benchmark.evaluate(pred_text, label)
-        return score_from_result(result)
-    except Exception:
-        logger.debug("Example evaluation failed", exc_info=True)
-        return None
+def _forward_params(workflow_class: type) -> list[str]:
+    sig = inspect.signature(workflow_class.forward)
+    return [p for p in sig.parameters if p != "self"]
 
 
-def _run_one_with_trace(
-    module: Any, example: dict, benchmark: Benchmark
-) -> tuple[float | None, FailureTrace | None]:
-    """Like _run_one but returns a FailureTrace when the answer is wrong (score == 0)."""
-    try:
-        sig = inspect.signature(type(module).forward)
-        params = [p for p in sig.parameters if p != "self"]
-        kwargs = {p: example[p] for p in params if p in example}
-        pred = module(**kwargs)
-
-        output_key = (benchmark.get_output_keys() or ["answer"])[0]
-        pred_text = str(getattr(pred, output_key, pred))
-        label = benchmark.get_label(example)
-        score = score_from_result(benchmark.evaluate(pred_text, label))
-
-        trace = FailureTrace(inputs=kwargs, prediction=pred_text, label=label) if score == 0 else None
-        return score, trace
-    except Exception:
-        logger.debug("Example evaluation failed", exc_info=True)
-        return None, None
+def _extract_output(out: Any, output_key: str) -> str:
+    if isinstance(out, dict):
+        if output_key in out:
+            return str(out[output_key])
+        return str(out)
+    return str(out)
 
 
-def _run_one_detailed(module: Any, example: dict, benchmark: Benchmark) -> dict[str, Any]:
-    """Run one example and return the prediction, label, score, and error status."""
+async def _run_one(
+    workflow_class: type,
+    client: LLMClient,
+    example: dict,
+    benchmark: Benchmark,
+    output_key: str,
+) -> dict[str, Any]:
+    """Run one example. Never raises — failures are captured in the record."""
     example_id: Any = None
-    label: Any = None
-    kwargs: dict[str, Any] = {}
-    output_key = (benchmark.get_output_keys() or ["answer"])[0]
     try:
         example_id = benchmark.get_id(example)
     except Exception:
         example_id = example.get("id") if isinstance(example, dict) else None
 
+    label: Any = None
+    kwargs: dict[str, Any] = {}
     try:
         label = benchmark.get_label(example)
-        sig = inspect.signature(type(module).forward)
-        params = [p for p in sig.parameters if p != "self"]
+        params = _forward_params(workflow_class)
         kwargs = {p: example[p] for p in params if p in example}
-        pred = module(**kwargs)
-
-        pred_text = str(getattr(pred, output_key, pred))
+        workflow = workflow_class(lm=client)
+        out = await workflow.forward(**kwargs)
+        pred_text = _extract_output(out, output_key)
         evaluation = benchmark.evaluate(pred_text, label)
         score = score_from_result(evaluation)
         return {
@@ -138,56 +114,116 @@ def _run_one_detailed(module: Any, example: dict, benchmark: Benchmark) -> dict[
         }
 
 
-# ─── Runner ───────────────────────────────────────────────────────────────────
-
-def _run_one_strict(module: Any, example: dict, benchmark: Benchmark) -> float:
+async def _run_one_strict(
+    workflow_class: type,
+    client: LLMClient,
+    example: dict,
+    benchmark: Benchmark,
+) -> float:
     """Strict single-example run used to validate generated workflow code."""
-    sig = inspect.signature(type(module).forward)
-    params = [p for p in sig.parameters if p != "self"]
+    params = _forward_params(workflow_class)
     kwargs = {p: example[p] for p in params if p in example}
     missing = [p for p in params if p not in kwargs]
     if missing:
         raise KeyError(f"Workflow forward() expects missing input field(s): {missing}")
 
-    pred = module(**kwargs)
+    workflow = workflow_class(lm=client)
+    out = await workflow.forward(**kwargs)
+
     output_keys = benchmark.get_output_keys() or []
     if output_keys:
         output_key = output_keys[0]
-        if not hasattr(pred, output_key):
-            raise AttributeError(f"Workflow prediction is missing expected output field '{output_key}'")
-        pred_text = str(getattr(pred, output_key))
-    else:
-        pred_text = str(pred)
+        if not isinstance(out, dict) or output_key not in out:
+            raise KeyError(f"Workflow output is missing expected field '{output_key}'")
+    elif not isinstance(out, (dict, str)):
+        raise TypeError(f"Workflow forward() must return a dict; got {type(out).__name__}")
 
     label = benchmark.get_label(example)
-    result = benchmark.evaluate(pred_text, label)
-    return score_from_result(result)
+    pred_text = _extract_output(out, output_keys[0] if output_keys else "")
+    return score_from_result(benchmark.evaluate(pred_text, label))
 
+
+def _trace_from_record(record: dict[str, Any]) -> FailureTrace | None:
+    if record["error"] is None and record["score"] == 0:
+        return FailureTrace(
+            inputs=record["inputs"],
+            prediction=record["prediction"] or "",
+            label=record["label"],
+        )
+    return None
+
+
+# ─── Runner ───────────────────────────────────────────────────────────────────
 
 class WorkflowRunner:
     """
-    Evaluates a workflow against an MCQ dataset. Benchmark-agnostic —
-    all domain logic is delegated to the Benchmark instance.
+    Evaluates a compiled workflow against a dataset. Benchmark-agnostic — all
+    domain logic is delegated to the Benchmark instance.
 
-    Generation stack (seeder/compiler) uses async OpenAI for structured output.
-    This runner uses dspy.LM because the compiled workflows are dspy.Module
-    subclasses and require DSPy's runtime to execute.
-
-    lm_kwargs: kwargs used to construct a fresh dspy.LM for each evaluation run.
+    Workflows are plain classes whose async forward() returns a dict of output
+    fields. Each evaluation builds one LLMClient from the executor LLMConfig,
+    shared across the run; the api_sem inside the client bounds total LLM-call
+    concurrency across all agents and examples.
     """
 
     def __init__(
         self,
-        lm_kwargs: dict[str, Any],
-        max_concurrent: int = 50,
+        executor_config: LLMConfig,
         api_sem: asyncio.Semaphore | None = None,
     ) -> None:
-        self._lm_kwargs = dict(lm_kwargs)
-        self._max_concurrent = max_concurrent
+        self._executor_config = executor_config
         self._api_sem = api_sem
 
-    def _sem(self) -> asyncio.Semaphore:
-        return self._api_sem if self._api_sem is not None else asyncio.Semaphore(self._max_concurrent)
+    def _new_client(self) -> LLMClient:
+        return LLMClient(self._executor_config, api_sem=self._api_sem)
+
+    @staticmethod
+    def _result_from_records(
+        records: list[dict[str, Any]],
+        tokens: dict[str, int],
+        scenario_id: str,
+        n: int,
+    ) -> EvalResult:
+        n_errors = sum(1 for r in records if r["error"] is not None)
+        scores = [r["score"] for r in records if r["error"] is None]
+        accuracy = sum(scores) / n if n > 0 else 0.0
+        divisor = n or 1
+        return EvalResult(
+            scenario_id=scenario_id,
+            accuracy=accuracy,
+            n_examples=n,
+            n_errors=n_errors,
+            avg_tokens=AvgTokens(
+                prompt=tokens["prompt_tokens"] / divisor,
+                completion=tokens["completion_tokens"] / divisor,
+                total=tokens["total"] / divisor,
+            ),
+        )
+
+    @staticmethod
+    def _zero_result(scenario_id: str, n: int) -> EvalResult:
+        return EvalResult(
+            scenario_id=scenario_id,
+            accuracy=0.0,
+            n_examples=n,
+            n_errors=n,
+            avg_tokens=AvgTokens(prompt=0.0, completion=0.0, total=0.0),
+        )
+
+    async def _gather_records(
+        self,
+        workflow_class: type,
+        dataset: list[dict],
+        benchmark: Benchmark,
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        client = self._new_client()
+        output_key = (benchmark.get_output_keys() or ["answer"])[0]
+        records = list(
+            await asyncio.gather(
+                *[_run_one(workflow_class, client, ex, benchmark, output_key) for ex in dataset]
+            )
+        )
+        return records, client.total_tokens()
 
     async def evaluate(
         self,
@@ -196,16 +232,36 @@ class WorkflowRunner:
         benchmark: Benchmark,
         scenario_id: str = "",
     ) -> EvalResult:
-        """Evaluate from compiled code string — exec internally."""
         n = len(dataset)
         try:
-            module = load_workflow_class(workflow_code)()
+            workflow_class = load_workflow_class(workflow_code)
         except Exception:
             logger.exception("Failed to load workflow class for scenario '%s'", scenario_id)
-            zero = AvgTokens(prompt=0.0, completion=0.0, total=0.0)
-            return EvalResult(scenario_id=scenario_id, accuracy=0.0,
-                              n_examples=n, n_errors=n, avg_tokens=zero)
-        return await self._run(module, dataset, benchmark, scenario_id)
+            return self._zero_result(scenario_id, n)
+
+        records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
+        return self._result_from_records(records, tokens, scenario_id, n)
+
+    async def evaluate_with_traces(
+        self,
+        workflow_code: str,
+        dataset: list[dict],
+        benchmark: Benchmark,
+        scenario_id: str = "",
+        max_traces: int = 3,
+    ) -> tuple[EvalResult, list[FailureTrace]]:
+        n = len(dataset)
+        try:
+            workflow_class = load_workflow_class(workflow_code)
+        except Exception:
+            logger.exception("Failed to load workflow class for scenario '%s'", scenario_id)
+            return self._zero_result(scenario_id, n), []
+
+        records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
+        result = self._result_from_records(records, tokens, scenario_id, n)
+        failures = [t for t in (_trace_from_record(r) for r in records) if t is not None]
+        sampled = random.Random(scenario_id).sample(failures, min(max_traces, len(failures)))
+        return result, sampled
 
     async def evaluate_detailed(
         self,
@@ -214,13 +270,12 @@ class WorkflowRunner:
         benchmark: Benchmark,
         scenario_id: str = "",
     ) -> tuple[EvalResult, list[dict[str, Any]]]:
-        """Evaluate compiled code and return per-example predictions and scores."""
         n = len(dataset)
+        output_key = (benchmark.get_output_keys() or ["answer"])[0]
         try:
-            module = load_workflow_class(workflow_code)()
+            workflow_class = load_workflow_class(workflow_code)
         except Exception as exc:
             logger.exception("Failed to load workflow class for scenario '%s'", scenario_id)
-            zero = AvgTokens(prompt=0.0, completion=0.0, total=0.0)
             records: list[dict[str, Any]] = []
             for ex in dataset:
                 try:
@@ -231,24 +286,20 @@ class WorkflowRunner:
                     label = benchmark.get_label(ex)
                 except Exception:
                     label = None
-                records.append(
-                    {
-                        "example_id": example_id,
-                        "inputs": {},
-                        "label": label,
-                        "output_key": (benchmark.get_output_keys() or ["answer"])[0],
-                        "prediction": None,
-                        "score": 0.0,
-                        "evaluation": {},
-                        "error": str(exc),
-                    }
-                )
-            return (
-                EvalResult(scenario_id=scenario_id, accuracy=0.0, n_examples=n, n_errors=n, avg_tokens=zero),
-                records,
-            )
+                records.append({
+                    "example_id": example_id,
+                    "inputs": {},
+                    "label": label,
+                    "output_key": output_key,
+                    "prediction": None,
+                    "score": 0.0,
+                    "evaluation": {},
+                    "error": str(exc),
+                })
+            return self._zero_result(scenario_id, n), records
 
-        return await self._run_detailed(module, dataset, benchmark, scenario_id)
+        records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
+        return self._result_from_records(records, tokens, scenario_id, n), records
 
     async def validate_workflow_code(
         self,
@@ -258,223 +309,15 @@ class WorkflowRunner:
         scenario_id: str = "",
     ) -> None:
         try:
-            module = load_workflow_class(workflow_code)()
+            workflow_class = load_workflow_class(workflow_code)
         except Exception as exc:
             raise WorkflowValidationError("load", str(exc), traceback.format_exc()) from exc
 
         if example is None:
             return
 
-        run_lm = dspy.LM(**self._lm_kwargs)
-        sem = self._sem()
+        client = self._new_client()
         try:
-            async with sem:
-                with dspy.context(lm=run_lm):
-                    await asyncio.to_thread(_run_one_strict, module, example, benchmark)
+            await _run_one_strict(workflow_class, client, example, benchmark)
         except Exception as exc:
             raise WorkflowValidationError("dry_run", str(exc), traceback.format_exc()) from exc
-
-    async def evaluate_module(
-        self,
-        module: Any,
-        dataset: list[dict],
-        benchmark: Benchmark,
-        scenario_id: str = "",
-    ) -> EvalResult:
-        """Evaluate a live module (e.g. returned by PromptOptimizer)."""
-        return await self._run(module, dataset, benchmark, scenario_id)
-
-    async def evaluate_module_with_traces(
-        self,
-        module: Any,
-        dataset: list[dict],
-        benchmark: Benchmark,
-        scenario_id: str = "",
-        max_traces: int = 3,
-    ) -> tuple[EvalResult, list[FailureTrace]]:
-        """Like evaluate_with_traces but accepts a live module instead of workflow code."""
-        sem = self._sem()
-        run_lm = dspy.LM(**self._lm_kwargs)
-        module_class = type(module)
-        n = len(dataset)
-
-        async def _one(ex: dict) -> tuple[float | None, FailureTrace | None]:
-            m = module_class()
-            async with sem:
-                with dspy.context(lm=run_lm):
-                    return await asyncio.to_thread(_run_one_with_trace, m, ex, benchmark)
-
-        history_before = len(run_lm.history)
-        raw: list[tuple[float | None, FailureTrace | None]] = list(
-            await asyncio.gather(*[_one(ex) for ex in dataset])
-        )
-        new_history = run_lm.history[history_before:]
-
-        scores = [score for score, _ in raw if score is not None]
-        failures = [trace for _, trace in raw if trace is not None]
-        accuracy = sum(scores) / n if n > 0 else 0.0
-
-        prompt_total = sum(h.get("usage", {}).get("prompt_tokens", 0) for h in new_history)
-        completion_total = sum(h.get("usage", {}).get("completion_tokens", 0) for h in new_history)
-        divisor = n or 1
-
-        eval_result = EvalResult(
-            scenario_id=scenario_id,
-            accuracy=accuracy,
-            n_examples=n,
-            n_errors=n - len(scores),
-            avg_tokens=AvgTokens(
-                prompt=prompt_total / divisor,
-                completion=completion_total / divisor,
-                total=(prompt_total + completion_total) / divisor,
-            ),
-        )
-        sampled_traces = random.Random(scenario_id).sample(failures, min(max_traces, len(failures)))
-        return eval_result, sampled_traces
-
-    async def evaluate_with_traces(
-        self,
-        workflow_code: str,
-        dataset: list[dict],
-        benchmark: Benchmark,
-        scenario_id: str = "",
-        max_traces: int = 3,
-    ) -> tuple[EvalResult, list[FailureTrace]]:
-        """Evaluate from code string and collect up to max_traces failure examples.
-
-        Failures are examples where the workflow ran without error but gave the
-        wrong answer (score == 0).  Exceptions are not traces — they count as
-        n_errors as usual.
-        """
-        n = len(dataset)
-        try:
-            module = load_workflow_class(workflow_code)()
-        except Exception:
-            logger.exception("Failed to load workflow class for scenario '%s'", scenario_id)
-            zero = AvgTokens(prompt=0.0, completion=0.0, total=0.0)
-            return EvalResult(scenario_id=scenario_id, accuracy=0.0,
-                              n_examples=n, n_errors=n, avg_tokens=zero), []
-
-        sem = self._sem()
-        run_lm = dspy.LM(**self._lm_kwargs)
-        module_class = type(module)
-
-        async def _one(ex: dict) -> tuple[float | None, FailureTrace | None]:
-            m = module_class()
-            async with sem:
-                with dspy.context(lm=run_lm):
-                    return await asyncio.to_thread(_run_one_with_trace, m, ex, benchmark)
-
-        history_before = len(run_lm.history)
-        raw: list[tuple[float | None, FailureTrace | None]] = list(
-            await asyncio.gather(*[_one(ex) for ex in dataset])
-        )
-        new_history = run_lm.history[history_before:]
-
-        scores = [score for score, _ in raw if score is not None]
-        failures = [trace for _, trace in raw if trace is not None]
-        accuracy = sum(scores) / n if n > 0 else 0.0
-
-        prompt_total = sum(h.get("usage", {}).get("prompt_tokens", 0) for h in new_history)
-        completion_total = sum(h.get("usage", {}).get("completion_tokens", 0) for h in new_history)
-        divisor = n or 1
-
-        eval_result = EvalResult(
-            scenario_id=scenario_id,
-            accuracy=accuracy,
-            n_examples=n,
-            n_errors=n - len(scores),
-            avg_tokens=AvgTokens(
-                prompt=prompt_total / divisor,
-                completion=completion_total / divisor,
-                total=(prompt_total + completion_total) / divisor,
-            ),
-        )
-        sampled_traces = random.Random(scenario_id).sample(failures, min(max_traces, len(failures)))
-        return eval_result, sampled_traces
-
-    async def _run(
-        self,
-        module: Any,
-        dataset: list[dict],
-        benchmark: Benchmark,
-        scenario_id: str,
-    ) -> EvalResult:
-        sem = self._sem()
-        n = len(dataset)
-        run_lm = dspy.LM(**self._lm_kwargs)
-
-        module_class = type(module)
-
-        async def _one(ex: dict) -> float | None:
-            m = module_class()
-            async with sem:
-                with dspy.context(lm=run_lm):
-                    return await asyncio.to_thread(_run_one, m, ex, benchmark)
-
-        history_before = len(run_lm.history)
-        raw: list[float | None] = list(await asyncio.gather(*[_one(ex) for ex in dataset]))
-        new_history = run_lm.history[history_before:]
-
-        scores = [r for r in raw if r is not None]
-        accuracy = sum(scores) / n if n > 0 else 0.0
-
-        prompt_total = sum(h.get("usage", {}).get("prompt_tokens", 0) for h in new_history)
-        completion_total = sum(h.get("usage", {}).get("completion_tokens", 0) for h in new_history)
-        divisor = n or 1
-
-        return EvalResult(
-            scenario_id=scenario_id,
-            accuracy=accuracy,
-            n_examples=n,
-            n_errors=n - len(scores),
-            avg_tokens=AvgTokens(
-                prompt=prompt_total / divisor,
-                completion=completion_total / divisor,
-                total=(prompt_total + completion_total) / divisor,
-            ),
-        )
-
-    async def _run_detailed(
-        self,
-        module: Any,
-        dataset: list[dict],
-        benchmark: Benchmark,
-        scenario_id: str,
-    ) -> tuple[EvalResult, list[dict[str, Any]]]:
-        sem = self._sem()
-        n = len(dataset)
-        run_lm = dspy.LM(**self._lm_kwargs)
-        module_class = type(module)
-
-        async def _one(ex: dict) -> dict[str, Any]:
-            m = module_class()
-            async with sem:
-                with dspy.context(lm=run_lm):
-                    return await asyncio.to_thread(_run_one_detailed, m, ex, benchmark)
-
-        history_before = len(run_lm.history)
-        records: list[dict[str, Any]] = list(await asyncio.gather(*[_one(ex) for ex in dataset]))
-        new_history = run_lm.history[history_before:]
-
-        n_errors = sum(1 for record in records if record.get("error") is not None)
-        accuracy = sum(float(record.get("score") or 0.0) for record in records) / n if n > 0 else 0.0
-
-        prompt_total = sum(h.get("usage", {}).get("prompt_tokens", 0) for h in new_history)
-        completion_total = sum(h.get("usage", {}).get("completion_tokens", 0) for h in new_history)
-        divisor = n or 1
-
-        return (
-            EvalResult(
-                scenario_id=scenario_id,
-                accuracy=accuracy,
-                n_examples=n,
-                n_errors=n_errors,
-                avg_tokens=AvgTokens(
-                    prompt=prompt_total / divisor,
-                    completion=completion_total / divisor,
-                    total=(prompt_total + completion_total) / divisor,
-                ),
-            ),
-            records,
-        )

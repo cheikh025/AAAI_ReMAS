@@ -17,6 +17,7 @@ class LLMConfig(BaseModel):
     api_key: str = "local"
     base_url: str = "https://openrouter.ai/api/v1"
     temperature: float = 0.8
+    max_tokens: int | None = None
     max_retries: int = 3
     # OpenRouter provider routing, e.g. {"order": ["Groq"], "allow_fallbacks": False}
     provider: dict[str, Any] | None = None
@@ -28,14 +29,14 @@ class LLMConfig(BaseModel):
 
 class LLMClient:
     """
-    Async LLM client for the generation stack (seeder, compiler, mutator).
+    Async LLM client for the generation and execution stacks.
     Uses openai.AsyncOpenAI with a 3-tier structured-output strategy:
 
       Tier 1 — beta.chat.completions.parse  (OpenAI / OpenRouter native structured output)
       Tier 2 — json_object mode + model_validate  (most local models: Ollama, vLLM, LM Studio)
       Tier 3 — plain text + JSON block extraction  (maximum compatibility fallback)
 
-    Separate from the evaluation stack which uses dspy.LM — see evaluate/runner.py.
+    The execution stack builds one client per evaluation — see evaluate/runner.py.
     """
 
     def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
@@ -83,6 +84,9 @@ class LLMClient:
             {"role": "user", "content": user},
         ]
         extra_body = self._extra_body()
+        token_kwargs: dict[str, Any] = {}
+        if self._config.max_tokens is not None:
+            token_kwargs["max_tokens"] = self._config.max_tokens
 
         async with self._gate():
             # ── Tier 1: native structured output ──────────────────────────────────
@@ -94,6 +98,7 @@ class LLMClient:
                     temperature=self._config.temperature,
                     seed=self._config.seed,
                     extra_body=extra_body,
+                    **token_kwargs,
                 )
                 self._track_usage(response)
                 parsed = response.choices[0].message.parsed
@@ -117,6 +122,7 @@ class LLMClient:
                     temperature=self._config.temperature,
                     seed=self._config.seed,
                     extra_body=extra_body,
+                    **token_kwargs,
                 )
                 self._track_usage(response)
                 return response_format.model_validate(json.loads(response.choices[0].message.content))
@@ -130,6 +136,7 @@ class LLMClient:
                 temperature=self._config.temperature,
                 seed=self._config.seed,
                 extra_body=extra_body,
+                **token_kwargs,
             )
             self._track_usage(response)
             raw = self._extract_json_block(response.choices[0].message.content)

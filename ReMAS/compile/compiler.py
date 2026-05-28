@@ -117,10 +117,10 @@ def _build_refinement_context(
 
     parts.append("ALLOWED CHANGES:")
     parts.append("  - Agent responsibility and role")
-    parts.append("  - Signature input/output fields, field names, and field descriptions")
-    parts.append("  - Module calls, downstream field consumption, and final Prediction assembly")
+    parts.append("  - Agent input/output fields, field names, and field descriptions")
+    parts.append("  - Agent calls, downstream field consumption, and final returned-dict assembly")
     parts.append("  - Reduce/integration logic and routing labels/conditions")
-    parts.append("  - Signature docstrings and instructions")
+    parts.append("  - Agent instructions")
     parts.append("")
     parts.append("REFINEMENT RULE:")
     parts.append("  - Make all agent-configuration and workflow changes needed to improve the solution.")
@@ -128,7 +128,7 @@ def _build_refinement_context(
     parts.append("  - If a field changes, update every producer, consumer, and final output consistently.")
     parts.append("")
     parts.append("LOCKED — do not change:")
-    parts.append("  - Node count and DSPy operator types (cot, predict, reduce)")
+    parts.append("  - Node count and operator types (cot, predict, reduce)")
     parts.append("  - Execution order and topology structure")
     parts.append("  - The meaning of active vs inactive route branches")
     parts.append("")
@@ -171,7 +171,7 @@ class TopologyCompiler:
         else:
             system_prompt = COMPILER_SYSTEM_INITIALIZATION
             refinement_context = ""
-            task_instruction = "Design a complete DSPy Workflow class for this scenario."
+            task_instruction = "Design a complete Workflow class for this scenario."
             if parent_topology and parent_workflow_code and parent_score is not None:
                 parent_context = _build_parent_context(
                     parent_topology, parent_workflow_code, parent_score

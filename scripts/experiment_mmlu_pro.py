@@ -24,7 +24,7 @@ from ReMAS.core.logging_utils import configure_logging
 from ReMAS.experiments.common import (
     add_common_experiment_args,
     add_common_llm_args,
-    build_executor_lm_kwargs,
+    build_executor_llm_config,
     build_optimizer_llms,
     print_run_header,
     print_run_summary,
@@ -36,13 +36,13 @@ configure_logging(level=logging.WARNING, package_level=logging.DEBUG)
 OUTPUT_DIR = ROOT / "artifacts" / "mmlu_pro"
 
 CATEGORIES = {
-    "physics": "Multiple-choice questions from the MMLU-Pro physics category, involving physical principles and problem-solving in areas such as mechanics, energy, forces, waves, electricity, thermodynamics, and related concepts. The answer is selected from options A to J.",
+    "physics": "Multiple-choice questions involving physical principles and problem-solving in areas such as mechanics, energy, forces, waves, electricity, thermodynamics, and related concepts. The answer is selected from options A to J.",
 
-    "economics": "Multiple-choice questions from the MMLU-Pro economics category, involving economic principles and reasoning about markets, incentives, tradeoffs, microeconomics, macroeconomics, and related concepts. The answer is selected from options A to J.",
+    "economics": "Multiple-choice questions involving economic principles and reasoning about markets, incentives, tradeoffs, microeconomics, macroeconomics, and related concepts. The answer is selected from options A to J.",
 
-    "philosophy": "Multiple-choice questions from the MMLU-Pro philosophy category, involving philosophical concepts, arguments, ethics, logic, knowledge, reality, and related ideas. The answer is selected from options A to J.",
+    "philosophy": "Multiple-choice questions involving philosophical concepts, arguments, ethics, logic, knowledge, reality, and related ideas. The answer is selected from options A to J.",
 
-    "engineering": "Multiple-choice questions from the MMLU-Pro engineering category, involving engineering concepts, applied science, systems, mechanics, design principles, formula derivations, and multi-step problem solving. The answer is selected from options A to J.",
+    "engineering": "Multiple-choice questions involving engineering concepts, applied science, systems, mechanics, design principles, formula derivations, and multi-step problem solving. The answer is selected from options A to J.",
 }
 
 
@@ -80,7 +80,7 @@ async def main() -> None:
 
     api_key = os.getenv("OPENROUTER_API_KEY", "local")
     topology_llm, compiler_llm = build_optimizer_llms(args, api_key)
-    executor_lm_kwargs = build_executor_lm_kwargs(args, api_key)
+    executor_llm = build_executor_llm_config(args, api_key)
 
     benchmark = MMLUPro()
     scenarios = build_scenarios(benchmark)
@@ -103,7 +103,7 @@ async def main() -> None:
     optimizer = RobustOptimizer(
         topology_llm=topology_llm,
         compiler_llm=compiler_llm,
-        executor_lm_kwargs=executor_lm_kwargs,
+        executor_llm=executor_llm,
         benchmark=benchmark,
         scenarios=scenarios,
         task_description=task_desc,

@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 from ReMAS.benchmark.benchmark import Benchmark
 from ReMAS.compile.compiler import CompilerOutput, TopologyCompiler
 from ReMAS.core.topology import Topology
-from ReMAS.evaluate.prompt_optimizer import PromptOptimizer
 from ReMAS.evaluate.runner import EvalResult, FailureTrace, WorkflowRunner, WorkflowValidationError
 
 if TYPE_CHECKING:
@@ -62,15 +61,14 @@ def _repair_feedback(
 
 class CompilationSelector:
     """
-    Multi-candidate compilation with immediate candidate persistence and optional
-    post-selection COPRO refinement.
+    Multi-candidate compilation with immediate candidate persistence and
+    sequential refinement; the best-scoring candidate is selected.
     """
 
     def __init__(
         self,
         compiler: TopologyCompiler,
         runner: WorkflowRunner,
-        optimizer: PromptOptimizer,
         benchmark: Benchmark,
         compilations_per_scenario: int = 3,
         max_compile_repair_attempts: int = 3,
@@ -81,7 +79,6 @@ class CompilationSelector:
             raise ValueError("max_compile_repair_attempts must be non-negative.")
         self._compiler = compiler
         self._runner = runner
-        self._optimizer = optimizer
         self._benchmark = benchmark
         self._compilations_per_scenario = compilations_per_scenario
         self._max_compile_repair_attempts = max_compile_repair_attempts

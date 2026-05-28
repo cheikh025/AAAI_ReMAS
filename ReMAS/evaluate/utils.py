@@ -35,9 +35,14 @@ def load_workflow_class(code: str) -> type:
         raise
 
     if "Workflow" not in ns:
-        import dspy as _dspy
         fallback = next(
-            (v for v in ns.values() if isinstance(v, type) and issubclass(v, _dspy.Module) and v is not _dspy.Module),
+            (
+                v
+                for v in ns.values()
+                if isinstance(v, type)
+                and v.__name__ != "LLMAgent"
+                and callable(getattr(v, "forward", None))
+            ),
             None,
         )
         if fallback is not None:

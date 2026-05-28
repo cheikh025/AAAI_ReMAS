@@ -81,24 +81,16 @@ def build_optimizer_llms(args: argparse.Namespace, api_key: str) -> tuple[LLMCon
     return topology_llm, compiler_llm
 
 
-def build_executor_lm_kwargs(args: argparse.Namespace, api_key: str) -> dict[str, Any]:
-    executor_lm_kwargs: dict[str, Any] = {
-        "model": args.executor_model,
-        "api_key": api_key,
-        "base_url": args.executor_base_url,
-        "temperature": args.executor_temperature,
-        "cache": False,
-    }
-    executor_extra_body: dict[str, Any] = {}
-    if args.executor_provider is not None:
-        executor_extra_body["provider"] = args.executor_provider
-    if args.executor_reasoning is not None:
-        executor_extra_body["reasoning"] = args.executor_reasoning
-    if executor_extra_body:
-        executor_lm_kwargs["extra_body"] = executor_extra_body
-    if args.executor_max_tokens is not None:
-        executor_lm_kwargs["max_tokens"] = args.executor_max_tokens
-    return executor_lm_kwargs
+def build_executor_llm_config(args: argparse.Namespace, api_key: str) -> LLMConfig:
+    return LLMConfig(
+        model=args.executor_model,
+        api_key=api_key,
+        base_url=args.executor_base_url,
+        temperature=args.executor_temperature,
+        max_tokens=args.executor_max_tokens,
+        provider=args.executor_provider,
+        reasoning=args.executor_reasoning,
+    )
 
 
 def print_run_header(

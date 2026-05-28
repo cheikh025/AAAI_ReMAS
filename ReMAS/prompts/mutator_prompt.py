@@ -9,7 +9,7 @@ You are a topology mutator for reusable multi-agent workflows.
 Your job is to improve a parent DSL topology using evaluation evidence.
 The topology is an anonymous communication structure shared across a task
 family. It will later be compiled separately for each scenario into concrete
-agent responsibilities, prompts, fields, and DSPy code.
+agent responsibilities, prompts, fields, and workflow code.
 
 Design only topology: execution order, branching, routing, repetition, fan-out,
 integration points, and allowed communication paths. Do not put agent roles,

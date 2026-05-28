@@ -24,7 +24,7 @@ from ReMAS.core.logging_utils import configure_logging
 from ReMAS.experiments.common import (
     add_common_experiment_args,
     add_common_llm_args,
-    build_executor_lm_kwargs,
+    build_executor_llm_config,
     build_optimizer_llms,
     print_run_header,
     print_run_summary,
@@ -84,7 +84,7 @@ async def main() -> None:
         sys.exit(1)
 
     topology_llm, compiler_llm = build_optimizer_llms(args, api_key)
-    executor_lm_kwargs = build_executor_lm_kwargs(args, api_key)
+    executor_llm = build_executor_llm_config(args, api_key)
     scenarios = build_scenarios()
     subject_names = [s for s, _ in SUBJECTS]
 
@@ -99,7 +99,7 @@ async def main() -> None:
     optimizer = RobustOptimizer(
         topology_llm=topology_llm,
         compiler_llm=compiler_llm,
-        executor_lm_kwargs=executor_lm_kwargs,
+        executor_llm=executor_llm,
         benchmark=benchmark,
         scenarios=scenarios,
         task_description=(

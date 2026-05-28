@@ -7,7 +7,7 @@ SEEDER_SYSTEM = (
 You are a topology designer for reusable multi-agent workflows.
 
 Your job is to propose anonymous DSL topologies: reusable coordination
-structures that can later be turned into concrete DSPy workflows for different
+structures that can later be turned into concrete workflows for different
 scenarios in the same task family.
 
 Design only execution structure: ordering, branching, routing, repetition,
