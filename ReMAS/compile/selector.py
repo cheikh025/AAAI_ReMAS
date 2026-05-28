@@ -299,7 +299,7 @@ class CompilationSelector:
             self._save_candidate(scenario_dir, i, out, eval_result)
 
             if i == 0 and eval_result.accuracy == 1.0:
-                result = eval_result.model_copy(update={"loser_selection_tokens": 0.0})
+                result = eval_result
                 self._save_selection(
                     scenario_dir,
                     0,
@@ -340,14 +340,7 @@ class CompilationSelector:
         best_compilation = step_compilations[best_idx]
         winner_result = step_results[best_idx]
 
-        loser_tokens = sum(
-            step_results[i].avg_tokens.total * step_results[i].n_examples
-            for i in range(len(step_results))
-            if i != best_idx
-        )
-        result = winner_result.model_copy(
-            update={"loser_selection_tokens": loser_tokens}
-        )
+        result = winner_result
         self._save_selection(scenario_dir, best_idx, step_results)
         _write_json(scenario_dir / "final_score.json", result.model_dump())
 

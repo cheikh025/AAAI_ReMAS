@@ -56,15 +56,6 @@ class Member(BaseModel):
         return accuracy - self.token_penalty
 
     @property
-    def total_tokens_spent(self) -> float:
-        if not self.scores:
-            return 0.0
-        return sum(
-            r.avg_tokens.total * r.n_examples + r.loser_selection_tokens
-            for r in self.scores.values()
-        )
-
-    @property
     def is_evaluated(self) -> bool:
         return bool(self.scores)
 

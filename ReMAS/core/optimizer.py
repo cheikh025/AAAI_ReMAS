@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import asyncio
+import json
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -288,11 +289,13 @@ class RobustOptimizer:
         compiler_tok = self._selector.total_tokens()
 
         exec_prompt = exec_completion = 0
-        for member in self._population.members:
-            for score in member.scores.values():
-                n = score.n_examples
-                exec_prompt     += round(score.avg_tokens.prompt     * n)
-                exec_completion += round(score.avg_tokens.completion * n)
+        for meta_file in self._persistence.members_dir().glob("*/*/candidates/*/meta.json"):
+            qe = json.loads(meta_file.read_text(encoding="utf-8")).get("quick_eval")
+            if qe is None:
+                continue
+            n = qe["n_examples"]
+            exec_prompt     += round(qe["avg_tokens"]["prompt"]     * n)
+            exec_completion += round(qe["avg_tokens"]["completion"] * n)
         executor_tok = {
             "prompt_tokens":     exec_prompt,
             "completion_tokens": exec_completion,

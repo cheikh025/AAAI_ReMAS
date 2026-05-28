@@ -39,7 +39,6 @@ class EvalResult(BaseModel):
     n_examples: int
     n_errors: int
     avg_tokens: AvgTokens
-    loser_selection_tokens: float = 0.0
 
 
 # ─── Trace types ──────────────────────────────────────────────────────────────
