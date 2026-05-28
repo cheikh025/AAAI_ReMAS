@@ -24,6 +24,9 @@ class LLMConfig(BaseModel):
     provider: dict[str, Any] | None = None
     # OpenRouter reasoning config, e.g. {"effort": "high"}
     reasoning: dict[str, Any] | None = None
+    # Local endpoint reasoning: maps to extra_body top-level fields
+    reasoning_effort: str | None = None   # e.g. "high", "low"
+    thinking: bool | None = None          # chat_template_kwargs.thinking
     timeout: float | None = None
     seed: int | None = None
 
@@ -63,6 +66,10 @@ class LLMClient:
             body["provider"] = self._config.provider
         if self._config.reasoning is not None:
             body["reasoning"] = self._config.reasoning
+        if self._config.reasoning_effort is not None:
+            body["reasoning_effort"] = self._config.reasoning_effort
+        if self._config.thinking is not None:
+            body["chat_template_kwargs"] = {"thinking": self._config.thinking}
         return body if body else None
 
     def _track_usage(self, response: Any) -> None:

@@ -26,8 +26,10 @@ from ReMAS.experiments.common import (
     add_common_llm_args,
     build_executor_llm_config,
     build_optimizer_llms,
+    get_api_key,
     print_run_header,
     print_run_summary,
+    resolve_llm_args,
     save_population_report,
 )
 
@@ -50,7 +52,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ReMAS MMLU-Pro Experiment")
     add_common_experiment_args(parser)
     add_common_llm_args(parser)
-    return parser.parse_args()
+    args = parser.parse_args()
+    resolve_llm_args(args)
+    return args
 
 
 def build_scenarios(benchmark: MMLUPro) -> list[dict]:
@@ -78,7 +82,7 @@ async def main() -> None:
     args = parse_args()
     from ReMAS.core.optimizer import RobustOptimizer
 
-    api_key = os.getenv("OPENROUTER_API_KEY", "local")
+    api_key = get_api_key(args)
     topology_llm, compiler_llm = build_optimizer_llms(args, api_key)
     executor_llm = build_executor_llm_config(args, api_key)
 

@@ -26,8 +26,10 @@ from ReMAS.experiments.common import (
     add_common_llm_args,
     build_executor_llm_config,
     build_optimizer_llms,
+    get_api_key,
     print_run_header,
     print_run_summary,
+    resolve_llm_args,
     save_population_report,
 )
 
@@ -65,7 +67,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sandbox-endpoint", default=os.getenv("SANDBOX_FUSION_ENDPOINT", "http://localhost:8080"))
     parser.add_argument("--sandbox-compile-timeout", type=int, default=120)
     parser.add_argument("--sandbox-run-timeout", type=int, default=120)
-    return parser.parse_args()
+    args = parser.parse_args()
+    resolve_llm_args(args)
+    return args
 
 
 def build_scenarios(benchmark: FullStackBench, args: argparse.Namespace) -> list[dict]:
@@ -101,13 +105,7 @@ async def main() -> None:
     args = parse_args()
     from ReMAS.core.optimizer import RobustOptimizer
 
-    api_key = os.getenv("OPENROUTER_API_KEY", "local")
-    is_local = api_key == "local"
-
-    if not is_local and not os.getenv("OPENROUTER_API_KEY"):
-        print("Error: OPENROUTER_API_KEY is not set. "
-              "For local LLMs, set OPENROUTER_API_KEY=local and configure *_BASE_URL above.")
-        sys.exit(1)
+    api_key = get_api_key(args)
 
     topology_llm, compiler_llm = build_optimizer_llms(args, api_key)
     executor_llm = build_executor_llm_config(args, api_key)

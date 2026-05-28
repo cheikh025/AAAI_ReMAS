@@ -1,13 +1,72 @@
 from __future__ import annotations
 
 import argparse
-import json
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ReMAS.core.llm import LLMConfig
 
+
+# ── Backend presets ────────────────────────────────────────────────────────────
+# Each entry fully describes the LLM routing for optimizer (topology + compiler)
+# and executor stacks. Individual CLI flags (--topology-model, etc.) can still
+# override specific values after resolve_llm_args() is called.
+
+BACKENDS: dict[str, dict[str, Any]] = {
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "topology_model": "deepseek/deepseek-v4-flash",
+        "compiler_model": "deepseek/deepseek-v4-flash",
+        "executor_model": "deepseek/deepseek-v4-flash",
+        # OpenRouter provider routing + reasoning
+        "optimizer_provider": {"order": ["alibaba", "deepseek"], "allow_fallbacks": True},
+        "optimizer_reasoning": {"effort": "high"},
+        "optimizer_reasoning_effort": None,
+        "optimizer_thinking": None,
+        "executor_provider": {"order": ["alibaba", "deepseek"], "allow_fallbacks": True},
+        "executor_reasoning": {"effort": "none"},
+        "executor_reasoning_effort": None,
+        "executor_thinking": None,
+        "api_key_env": "OPENROUTER_API_KEY",
+    },
+    "local": {
+        "base_url": "https://ai4news.rnd.huawei.com/model/v1",
+        "topology_model": "deepseek-ai/Deepseek-V4-Flash",
+        "compiler_model": "deepseek-ai/Deepseek-V4-Flash",
+        "executor_model": "deepseek-ai/Deepseek-V4-Flash",
+        # local endpoint: no OpenRouter fields; use reasoning_effort + thinking
+        "optimizer_provider": None,
+        "optimizer_reasoning": None,
+        "optimizer_reasoning_effort": "high",
+        "optimizer_thinking": True,
+        "executor_provider": None,
+        "executor_reasoning": None,
+        "executor_reasoning_effort": None,
+        "executor_thinking": False,
+        "api_key_env": "LOCAL_API_KEY",
+    },
+}
+
+
+def _reasoning_label(b: dict[str, Any], role: str) -> str:
+    r = b[f"{role}_reasoning"]
+    if r is not None:
+        return str(r)
+    effort = b.get(f"{role}_reasoning_effort")
+    thinking = b.get(f"{role}_thinking")
+    if effort is not None or thinking is not None:
+        parts = []
+        if effort is not None:
+            parts.append(f"effort={effort}")
+        if thinking is not None:
+            parts.append(f"thinking={thinking}")
+        return "{" + ", ".join(parts) + "}"
+    return "none"
+
+
+# ── Argument helpers ───────────────────────────────────────────────────────────
 
 def add_common_experiment_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -51,33 +110,66 @@ def add_common_experiment_args(parser: argparse.ArgumentParser) -> None:
 
 
 def add_common_llm_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--topology-model", default="deepseek/deepseek-v4-flash")
+    parser.add_argument(
+        "--llm-backend",
+        choices=list(BACKENDS),
+        default="openrouter",
+        help=(
+            "LLM backend preset: 'openrouter' or 'local' (local endpoint). "
+            "Sets model names, base URL, provider routing, and reasoning config. "
+            "Individual flags below override specific values within the chosen preset."
+        ),
+    )
+    parser.add_argument("--topology-model", default=None, help="Override topology model (default: backend preset).")
     parser.add_argument("--topology-temperature", type=float, default=0.8)
-
-    parser.add_argument("--compiler-model", default="deepseek/deepseek-v4-flash")
+    parser.add_argument("--compiler-model", default=None, help="Override compiler model (default: backend preset).")
     parser.add_argument("--compiler-temperature", type=float, default=0.8)
-
     parser.add_argument("--search-seed", type=int, default=None)
-    parser.add_argument("--optimizer-base-url", default="https://openrouter.ai/api/v1")
-    parser.add_argument("--optimizer-provider", type=json.loads, default={"order": ["alibaba", "deepseek"], "allow_fallbacks": True})
-    parser.add_argument("--optimizer-reasoning", type=json.loads, default={"effort": "high"})
-
-    parser.add_argument("--executor-model", default="deepseek/deepseek-v4-flash")
-    parser.add_argument("--executor-base-url", default="https://openrouter.ai/api/v1")
+    parser.add_argument("--optimizer-base-url", default=None, help="Override optimizer base URL (default: backend preset).")
+    parser.add_argument("--executor-model", default=None, help="Override executor model (default: backend preset).")
+    parser.add_argument("--executor-base-url", default=None, help="Override executor base URL (default: backend preset).")
     parser.add_argument("--executor-temperature", type=float, default=1.0)
     parser.add_argument("--executor-max-tokens", type=int, default=16384)
-    parser.add_argument("--executor-provider", type=json.loads, default={"order": ["alibaba", "deepseek"], "allow_fallbacks": True})
-    parser.add_argument("--executor-reasoning", type=json.loads, default={"effort": "none"})
 
+
+def resolve_llm_args(args: argparse.Namespace) -> None:
+    """Fill None LLM args from the selected backend preset.
+
+    Call right after parse_args() so that print_run_header and build_* always
+    see concrete resolved values.
+    """
+    b = BACKENDS[args.llm_backend]
+    if args.topology_model is None:
+        args.topology_model = b["topology_model"]
+    if args.compiler_model is None:
+        args.compiler_model = b["compiler_model"]
+    if args.executor_model is None:
+        args.executor_model = b["executor_model"]
+    if args.optimizer_base_url is None:
+        args.optimizer_base_url = b["base_url"]
+    if args.executor_base_url is None:
+        args.executor_base_url = b["base_url"]
+
+
+def get_api_key(args: argparse.Namespace) -> str:
+    """Return the API key for the selected backend, falling back to OPENROUTER_API_KEY."""
+    env_var = BACKENDS[args.llm_backend]["api_key_env"]
+    return os.getenv(env_var, os.getenv("OPENROUTER_API_KEY", "local"))
+
+
+# ── LLM config builders ────────────────────────────────────────────────────────
 
 def build_optimizer_llms(args: argparse.Namespace, api_key: str) -> tuple[LLMConfig, LLMConfig]:
+    b = BACKENDS[args.llm_backend]
     topology_llm = LLMConfig(
         model=args.topology_model,
         api_key=api_key,
         base_url=args.optimizer_base_url,
         temperature=args.topology_temperature,
-        provider=args.optimizer_provider,
-        reasoning=args.optimizer_reasoning,
+        provider=b["optimizer_provider"],
+        reasoning=b["optimizer_reasoning"],
+        reasoning_effort=b["optimizer_reasoning_effort"],
+        thinking=b["optimizer_thinking"],
         seed=args.search_seed,
     )
     compiler_llm = LLMConfig(
@@ -85,24 +177,31 @@ def build_optimizer_llms(args: argparse.Namespace, api_key: str) -> tuple[LLMCon
         api_key=api_key,
         base_url=args.optimizer_base_url,
         temperature=args.compiler_temperature,
-        provider=args.optimizer_provider,
-        reasoning=args.optimizer_reasoning,
+        provider=b["optimizer_provider"],
+        reasoning=b["optimizer_reasoning"],
+        reasoning_effort=b["optimizer_reasoning_effort"],
+        thinking=b["optimizer_thinking"],
         seed=args.search_seed,
     )
     return topology_llm, compiler_llm
 
 
 def build_executor_llm_config(args: argparse.Namespace, api_key: str) -> LLMConfig:
+    b = BACKENDS[args.llm_backend]
     return LLMConfig(
         model=args.executor_model,
         api_key=api_key,
         base_url=args.executor_base_url,
         temperature=args.executor_temperature,
         max_tokens=args.executor_max_tokens,
-        provider=args.executor_provider,
-        reasoning=args.executor_reasoning,
+        provider=b["executor_provider"],
+        reasoning=b["executor_reasoning"],
+        reasoning_effort=b["executor_reasoning_effort"],
+        thinking=b["executor_thinking"],
     )
 
+
+# ── Display helpers ────────────────────────────────────────────────────────────
 
 def print_run_header(
     title: str,
@@ -112,14 +211,18 @@ def print_run_header(
     scenario_values: Any,
     extra_lines: list[tuple[str, Any]] | None = None,
 ) -> None:
+    b = BACKENDS[args.llm_backend]
+    opt_r = _reasoning_label(b, "optimizer")
+    exe_r = _reasoning_label(b, "executor")
     print("═" * 64)
     print(f"  {title}")
     print("═" * 64)
-    print(f"  Topology model  : {args.topology_model} (temp={args.topology_temperature}, reasoning={args.optimizer_reasoning})")
-    print(f"  Compiler model  : {args.compiler_model} (temp={args.compiler_temperature}, reasoning={args.optimizer_reasoning})")
+    print(f"  Backend         : {args.llm_backend}")
+    print(f"  Topology model  : {args.topology_model} (temp={args.topology_temperature}, reasoning={opt_r})")
+    print(f"  Compiler model  : {args.compiler_model} (temp={args.compiler_temperature}, reasoning={opt_r})")
     print(
         f"  Executor model  : {args.executor_model}"
-        f" (temp={args.executor_temperature}, max_tokens={args.executor_max_tokens}, reasoning={args.executor_reasoning})"
+        f" (temp={args.executor_temperature}, max_tokens={args.executor_max_tokens}, reasoning={exe_r})"
     )
     for label, value in extra_lines or []:
         print(f"  {label:<16}: {value}")
@@ -185,6 +288,7 @@ def save_population_report(
     lines = [
         title,
         f"Timestamp     : {timestamp}",
+        f"Backend       : {args.llm_backend}",
         f"Seed          : {args.seed}",
         f"Seed members  : {args.seed_population_size}",
         f"Population    : {args.population_size}",
