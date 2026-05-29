@@ -33,9 +33,9 @@ BACKENDS: dict[str, dict[str, Any]] = {
     },
     "local": {
         "base_url": "https://ai4news.rnd.huawei.com/model/v1",
-        "topology_model": "deepseek-ai/Deepseek-V4-Flash",
-        "compiler_model": "deepseek-ai/Deepseek-V4-Flash",
-        "executor_model": "deepseek-ai/Deepseek-V4-Flash",
+        "topology_model": "deepseek-ai/DeepSeek-V4-Flash",
+        "compiler_model": "deepseek-ai/DeepSeek-V4-Flash",
+        "executor_model": "deepseek-ai/DeepSeek-V4-Flash",
         # local endpoint: no OpenRouter fields; use reasoning_effort + thinking
         "optimizer_provider": None,
         "optimizer_reasoning": None,
