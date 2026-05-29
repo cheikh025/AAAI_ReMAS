@@ -45,6 +45,7 @@ BACKENDS: dict[str, dict[str, Any]] = {
         "executor_reasoning": None,
         "executor_reasoning_effort": None,
         "executor_thinking": False,
+        "verify_ssl": False,
         "api_key_env": "LOCAL_API_KEY",
     },
 }
@@ -170,6 +171,7 @@ def build_optimizer_llms(args: argparse.Namespace, api_key: str) -> tuple[LLMCon
         reasoning=b["optimizer_reasoning"],
         reasoning_effort=b["optimizer_reasoning_effort"],
         thinking=b["optimizer_thinking"],
+        verify_ssl=b.get("verify_ssl", True),
         seed=args.search_seed,
     )
     compiler_llm = LLMConfig(
@@ -181,6 +183,7 @@ def build_optimizer_llms(args: argparse.Namespace, api_key: str) -> tuple[LLMCon
         reasoning=b["optimizer_reasoning"],
         reasoning_effort=b["optimizer_reasoning_effort"],
         thinking=b["optimizer_thinking"],
+        verify_ssl=b.get("verify_ssl", True),
         seed=args.search_seed,
     )
     return topology_llm, compiler_llm
@@ -198,6 +201,7 @@ def build_executor_llm_config(args: argparse.Namespace, api_key: str) -> LLMConf
         reasoning=b["executor_reasoning"],
         reasoning_effort=b["executor_reasoning_effort"],
         thinking=b["executor_thinking"],
+        verify_ssl=b.get("verify_ssl", True),
     )
 
 

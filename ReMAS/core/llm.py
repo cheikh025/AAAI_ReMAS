@@ -7,6 +7,7 @@ import re
 from typing import Any, Type, TypeVar
 
 from json_repair import repair_json
+import httpx
 import openai
 from pydantic import BaseModel
 
@@ -27,6 +28,7 @@ class LLMConfig(BaseModel):
     # Local endpoint reasoning: maps to extra_body top-level fields
     reasoning_effort: str | None = None   # e.g. "high", "low"
     thinking: bool | None = None          # chat_template_kwargs.thinking
+    verify_ssl: bool = True
     timeout: float | None = None
     seed: int | None = None
 
@@ -46,11 +48,15 @@ class LLMClient:
     """
 
     def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
+        extra: dict[str, Any] = {}
+        if not config.verify_ssl:
+            extra["http_client"] = httpx.AsyncClient(verify=False, trust_env=False)
         self._client = openai.AsyncOpenAI(
             api_key=config.api_key,
             base_url=config.base_url,
             max_retries=config.max_retries,
             timeout=config.timeout,
+            **extra,
         )
         self._config = config
         self._prompt_tokens = 0
