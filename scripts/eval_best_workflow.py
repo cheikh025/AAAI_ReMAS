@@ -22,6 +22,12 @@ if str(ROOT) not in sys.path:
 
 from ReMAS.core.llm import LLMConfig
 from ReMAS.core.logging_utils import configure_logging
+from ReMAS.experiments.common import (
+    add_common_llm_args,
+    build_executor_llm_config,
+    get_api_key,
+    resolve_llm_args,
+)
 configure_logging(level=logging.WARNING, package_level=logging.DEBUG)
 
 # Maps scenario IDs (used in artifacts) back to the original FullStackBench category names.
@@ -57,19 +63,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--seed", type=int, default=99)
 
-    parser.add_argument("--executor-model", default="deepseek/deepseek-v4-flash")
-    parser.add_argument("--executor-base-url", default=os.getenv("EXECUTOR_BASE_URL", "https://openrouter.ai/api/v1"))
-    parser.add_argument("--executor-temperature", type=float, default=1.0)
-    parser.add_argument("--executor-max-tokens", type=int, default=8192)
-    parser.add_argument("--executor-provider", type=json.loads, default={"order": ["deepseek"], "allow_fallbacks": True})
-    parser.add_argument("--executor-reasoning", type=json.loads, default={"effort": "none"})
+    add_common_llm_args(parser)
 
     # Fullstack-only sandbox settings
     parser.add_argument("--sandbox-endpoint", default=os.getenv("SANDBOX_FUSION_ENDPOINT", "http://localhost:8080"))
     parser.add_argument("--sandbox-compile-timeout", type=int, default=int(os.getenv("SANDBOX_COMPILE_TIMEOUT", "120")))
     parser.add_argument("--sandbox-run-timeout", type=int, default=int(os.getenv("SANDBOX_RUN_TIMEOUT", "120")))
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    resolve_llm_args(args)
+    return args
 
 
 # ─── Experiment registry ──────────────────────────────────────────────────────
@@ -402,12 +405,11 @@ def save_results(
         "num_eval_queries": args.num_eval_queries,
         "num_eval_rounds": args.num_eval_rounds,
         "executor": {
+            "backend": args.llm_backend,
             "model": args.executor_model,
             "base_url": args.executor_base_url,
             "temperature": args.executor_temperature,
             "max_tokens": args.executor_max_tokens,
-            "provider": args.executor_provider,
-            "reasoning": args.executor_reasoning,
         },
         "results": results,
         "averages": {
@@ -427,10 +429,7 @@ def save_results(
 async def main() -> None:
     args = parse_args()
 
-    api_key = os.getenv("OPENROUTER_API_KEY", "")
-    if not api_key:
-        print("ERROR: OPENROUTER_API_KEY is not set.")
-        sys.exit(1)
+    api_key = get_api_key(args)
 
     artifact_root  = load_artifact_root(args.experiment)
     results_data   = load_results_data(artifact_root)
@@ -439,15 +438,7 @@ async def main() -> None:
     member_id      = best_member["id"]
     scenario_ids: list[str] = config.get("scenarios", [])
 
-    executor_llm = LLMConfig(
-        model=args.executor_model,
-        api_key=api_key,
-        base_url=args.executor_base_url,
-        temperature=args.executor_temperature,
-        max_tokens=args.executor_max_tokens,
-        provider=args.executor_provider,
-        reasoning=args.executor_reasoning,
-    )
+    executor_llm = build_executor_llm_config(args, api_key)
 
     print("=" * 70)
     print(f"HELD-OUT EVALUATION  —  {args.experiment.upper()}")
