@@ -202,8 +202,8 @@ class WorkflowRunner:
 
     Workflows are plain classes whose async forward() returns a dict of output
     fields. Each evaluation builds one LLMClient from the executor LLMConfig,
-    shared across the run; the api_sem inside the client bounds total LLM-call
-    concurrency across all agents and examples.
+    shared across the run; the api_sem gates concurrency at the example level
+    (one slot = one full example run, all agent calls inside are free).
     """
 
     def __init__(
@@ -215,7 +215,8 @@ class WorkflowRunner:
         self._api_sem = api_sem
 
     def _new_client(self) -> LLMClient:
-        return LLMClient(self._executor_config, api_sem=self._api_sem)
+        # Semaphore is gated at the example level in _gather_records, not per LLM call
+        return LLMClient(self._executor_config, api_sem=None)
 
     @staticmethod
     def _result_from_records(
@@ -258,11 +259,14 @@ class WorkflowRunner:
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         client = self._new_client()
         output_key = (benchmark.get_output_keys() or ["answer"])[0]
-        records = list(
-            await asyncio.gather(
-                *[_run_one(workflow_class, client, ex, benchmark, output_key) for ex in dataset]
-            )
-        )
+
+        async def _run_gated(ex: dict) -> dict[str, Any]:
+            if self._api_sem is not None:
+                async with self._api_sem:
+                    return await _run_one(workflow_class, client, ex, benchmark, output_key)
+            return await _run_one(workflow_class, client, ex, benchmark, output_key)
+
+        records = list(await asyncio.gather(*[_run_gated(ex) for ex in dataset]))
         return records, client.total_tokens()
 
     async def evaluate(
