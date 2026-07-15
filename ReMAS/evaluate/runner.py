@@ -37,6 +37,7 @@ class EvalResult(BaseModel):
     scenario_id: str
     accuracy: float
     n_examples: int
+    n_scored_units: int | None = None
     n_errors: int
     avg_tokens: AvgTokens
 
@@ -92,6 +93,16 @@ def _bind_trace(workflow: Any, collector: TraceCollector) -> None:
             value.bind_trace(collector, name)
 
 
+def _score_weight_for_example(benchmark: Benchmark, example: dict) -> int:
+    method = getattr(benchmark, "score_weight_for_example", None)
+    if not callable(method):
+        return 1
+    try:
+        return max(0, int(method(example)))
+    except Exception:
+        return 1
+
+
 async def _run_one(
     workflow_class: type,
     client: LLMClient,
@@ -115,10 +126,21 @@ async def _run_one(
         kwargs = {p: example[p] for p in params if p in example}
         workflow = workflow_class(lm=client)
         _bind_trace(workflow, collector)
-        out = await workflow.forward(**kwargs)
-        pred_text = _extract_output(out, output_key)
-        evaluation = benchmark.evaluate(pred_text, label)
-        score = score_from_result(evaluation)
+        custom_runner = getattr(benchmark, "run_workflow_example", None)
+        if callable(custom_runner):
+            custom = await custom_runner(workflow, example, output_key)
+            kwargs = custom.get("inputs", kwargs)
+            label = custom.get("label", label)
+            pred_text = str(custom.get("prediction", ""))
+            evaluation = custom["evaluation"]
+            score = float(custom.get("score", score_from_result(evaluation)))
+            score_weight = max(0, int(custom.get("score_weight", 1)))
+        else:
+            out = await workflow.forward(**kwargs)
+            pred_text = _extract_output(out, output_key)
+            evaluation = benchmark.evaluate(pred_text, label)
+            score = score_from_result(evaluation)
+            score_weight = 1
         return {
             "example_id": example_id,
             "inputs": kwargs,
@@ -128,6 +150,7 @@ async def _run_one(
             "extracted_prediction": _extract_benchmark_answer(benchmark, pred_text),
             "extracted_label": _extract_benchmark_answer(benchmark, label),
             "score": score,
+            "score_weight": score_weight,
             "evaluation": evaluation,
             "error": None,
             "trace": collector.to_list(),
@@ -143,6 +166,7 @@ async def _run_one(
             "extracted_prediction": None,
             "extracted_label": _extract_benchmark_answer(benchmark, label),
             "score": 0.0,
+            "score_weight": _score_weight_for_example(benchmark, example),
             "evaluation": {},
             "error": str(exc),
             "trace": collector.to_list(),
@@ -158,6 +182,14 @@ async def _run_one_strict(
     """Strict single-example run used to validate generated workflow code."""
     params = _forward_params(workflow_class)
     kwargs = {p: example[p] for p in params if p in example}
+    custom_validator = getattr(benchmark, "validate_workflow_example", None)
+    if callable(custom_validator):
+        workflow = workflow_class(lm=client)
+        output_keys = benchmark.get_output_keys() or []
+        output_key = output_keys[0] if output_keys else ""
+        await custom_validator(workflow, example, output_key)
+        return 0.0
+
     missing = [p for p in params if p not in kwargs]
     if missing:
         raise KeyError(f"Workflow forward() expects missing input field(s): {missing}")
@@ -226,13 +258,19 @@ class WorkflowRunner:
         n: int,
     ) -> EvalResult:
         n_errors = sum(1 for r in records if r["error"] is not None)
-        scores = [r["score"] for r in records if r["error"] is None]
-        accuracy = sum(scores) / n if n > 0 else 0.0
-        divisor = n or 1
+        score_weights = [max(0, int(r.get("score_weight", 1))) for r in records]
+        scored_units = sum(score_weights)
+        weighted_score = sum(
+            float(record.get("score", 0.0)) * weight
+            for record, weight in zip(records, score_weights)
+        )
+        accuracy = weighted_score / scored_units if scored_units > 0 else 0.0
+        divisor = scored_units or 1
         return EvalResult(
             scenario_id=scenario_id,
             accuracy=accuracy,
             n_examples=n,
+            n_scored_units=scored_units,
             n_errors=n_errors,
             avg_tokens=AvgTokens(
                 prompt=tokens["prompt_tokens"] / divisor,
@@ -242,11 +280,16 @@ class WorkflowRunner:
         )
 
     @staticmethod
-    def _zero_result(scenario_id: str, n: int) -> EvalResult:
+    def _zero_result(
+        scenario_id: str,
+        n: int,
+        n_scored_units: int | None = None,
+    ) -> EvalResult:
         return EvalResult(
             scenario_id=scenario_id,
             accuracy=0.0,
             n_examples=n,
+            n_scored_units=n_scored_units if n_scored_units is not None else n,
             n_errors=n,
             avg_tokens=AvgTokens(prompt=0.0, completion=0.0, total=0.0),
         )
@@ -277,11 +320,14 @@ class WorkflowRunner:
         scenario_id: str = "",
     ) -> EvalResult:
         n = len(dataset)
+        n_scored_units = sum(
+            _score_weight_for_example(benchmark, example) for example in dataset
+        )
         try:
             workflow_class = load_workflow_class(workflow_code)
         except Exception:
             logger.exception("Failed to load workflow class for scenario '%s'", scenario_id)
-            return self._zero_result(scenario_id, n)
+            return self._zero_result(scenario_id, n, n_scored_units)
 
         records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
         return self._result_from_records(records, tokens, scenario_id, n)
@@ -295,11 +341,14 @@ class WorkflowRunner:
         max_traces: int = 3,
     ) -> tuple[EvalResult, list[FailureTrace]]:
         n = len(dataset)
+        n_scored_units = sum(
+            _score_weight_for_example(benchmark, example) for example in dataset
+        )
         try:
             workflow_class = load_workflow_class(workflow_code)
         except Exception:
             logger.exception("Failed to load workflow class for scenario '%s'", scenario_id)
-            return self._zero_result(scenario_id, n), []
+            return self._zero_result(scenario_id, n, n_scored_units), []
 
         records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
         result = self._result_from_records(records, tokens, scenario_id, n)
@@ -315,6 +364,9 @@ class WorkflowRunner:
         scenario_id: str = "",
     ) -> tuple[EvalResult, list[dict[str, Any]]]:
         n = len(dataset)
+        n_scored_units = sum(
+            _score_weight_for_example(benchmark, example) for example in dataset
+        )
         output_key = (benchmark.get_output_keys() or ["answer"])[0]
         try:
             workflow_class = load_workflow_class(workflow_code)
@@ -339,11 +391,12 @@ class WorkflowRunner:
                     "extracted_prediction": None,
                     "extracted_label": _extract_benchmark_answer(benchmark, label),
                     "score": 0.0,
+                    "score_weight": _score_weight_for_example(benchmark, ex),
                     "evaluation": {},
                     "error": str(exc),
                     "trace": [],
                 })
-            return self._zero_result(scenario_id, n), records
+            return self._zero_result(scenario_id, n, n_scored_units), records
 
         records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
         return self._result_from_records(records, tokens, scenario_id, n), records

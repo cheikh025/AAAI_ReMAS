@@ -125,6 +125,7 @@ class CompilationSelector:
                             "accuracy": result.accuracy,
                             "n_errors": result.n_errors,
                             "n_examples": result.n_examples,
+                            "n_scored_units": result.n_scored_units,
                             "avg_tokens_total": result.avg_tokens.total,
                         }
                         for i, result in enumerate(quick_results or [])

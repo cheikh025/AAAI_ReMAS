@@ -11,6 +11,12 @@ from .mmlu_benchmark import MMLU
 from .subject_mmlu_benchmark import SubjectMMLUBenchmark
 from .mmlu_pro_benchmark import MMLUPro
 from .category_mmlu_pro_benchmark import CategoryMMLUProBenchmark
+from .scicode_benchmark import (
+    MaterialScienceSciCodeBenchmark,
+    MathematicsSciCodeBenchmark,
+    PhysicsSciCodeBenchmark,
+    SciCodeBenchmark,
+)
 
 __all__ = [
     "Benchmark",
@@ -22,4 +28,8 @@ __all__ = [
     "SubjectMMLUBenchmark",
     "MMLUPro",
     "CategoryMMLUProBenchmark",
+    "SciCodeBenchmark",
+    "MathematicsSciCodeBenchmark",
+    "PhysicsSciCodeBenchmark",
+    "MaterialScienceSciCodeBenchmark",
 ]

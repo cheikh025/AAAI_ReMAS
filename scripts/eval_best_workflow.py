@@ -51,7 +51,11 @@ _MATH_ID_TO_SUBJECT: dict[str, str] = {
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Evaluate the best evolved workflow on held-out queries")
 
-    parser.add_argument("--experiment", default="mmlu_pro", choices=["mmlu_pro", "math", "fullstack"])
+    parser.add_argument(
+        "--experiment",
+        default="mmlu_pro",
+        choices=["mmlu_pro", "math", "fullstack", "mind2web", "scicode"],
+    )
     parser.add_argument("--num-eval-queries", type=int, default=100)
     parser.add_argument("--num-eval-rounds", type=int, default=1)
     parser.add_argument("--max-concurrent", type=int, default=50)
@@ -70,6 +74,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sandbox-compile-timeout", type=int, default=int(os.getenv("SANDBOX_COMPILE_TIMEOUT", "120")))
     parser.add_argument("--sandbox-run-timeout", type=int, default=int(os.getenv("SANDBOX_RUN_TIMEOUT", "120")))
 
+    # SciCode-only direct evaluator settings
+    parser.add_argument("--scicode-data-dir", default=os.path.expanduser("~/.ReMAS/data/scicode"))
+    parser.add_argument("--scicode-h5py-file", default=None)
+    parser.add_argument("--scicode-evaluation-timeout", type=int, default=1800)
+    parser.add_argument("--scicode-split-seed", type=int, default=42)
+
     args = parser.parse_args()
     resolve_llm_args(args)
     return args
@@ -77,10 +87,35 @@ def parse_args() -> argparse.Namespace:
 
 # ─── Experiment registry ──────────────────────────────────────────────────────
 
+# Maps scenario IDs (used in artifacts) back to the original Mind2Web top-level domains.
+_MIND2WEB_ID_TO_DOMAIN: dict[str, str] = {
+    "travel": "Travel",
+    "shopping": "Shopping",
+    "entertainment": "Entertainment",
+    "service": "Service",
+    "information": "Information",
+}
+
+
 def _make_benchmark(experiment: str, scenario_id: str, args: argparse.Namespace):
     if experiment == "mmlu_pro":
         from ReMAS.benchmark.category_mmlu_pro_benchmark import CategoryMMLUProBenchmark
         return CategoryMMLUProBenchmark(category=scenario_id)
+    if experiment == "mind2web":
+        from ReMAS.benchmark.mind2web_benchmark import DomainMind2WebBenchmark
+        domain = _MIND2WEB_ID_TO_DOMAIN.get(scenario_id, scenario_id)
+        return DomainMind2WebBenchmark(domain=domain)
+    if experiment == "scicode":
+        from ReMAS.benchmark.scicode_benchmark import SciCodeBenchmark
+        return SciCodeBenchmark(
+            field=scenario_id,
+            path=args.scicode_data_dir,
+            h5py_file=args.scicode_h5py_file,
+            split_seed=args.scicode_split_seed,
+            search_problems=3,
+            evaluation_problems=10,
+            evaluation_timeout=args.scicode_evaluation_timeout,
+        )
     if experiment == "math":
         from ReMAS.benchmark.subject_math_benchmark import SubjectMATHBenchmark
         subject = _MATH_ID_TO_SUBJECT.get(scenario_id, scenario_id)
@@ -94,7 +129,7 @@ def _make_benchmark(experiment: str, scenario_id: str, args: argparse.Namespace)
             compile_timeout=args.sandbox_compile_timeout,
             run_timeout=args.sandbox_run_timeout,
         )
-    raise ValueError(f"Unknown experiment: {experiment!r}. Choose 'mmlu_pro', 'math', or 'fullstack'.")
+    raise ValueError(f"Unknown experiment: {experiment!r}.")
 
 
 def _make_training_benchmark(experiment: str, scenario_id: str, args: argparse.Namespace):
@@ -203,7 +238,8 @@ def reproduce_training_ids(config: dict, experiment: str, args: argparse.Namespa
 
     for sid in scenario_ids:
         bench   = _make_training_benchmark(experiment, sid, args)
-        pool    = bench.get_data_by_mode(mode="test")
+        search_mode = "dev" if experiment == "scicode" else "test"
+        pool    = bench.get_data_by_mode(mode=search_mode)
         eval_ex = rng.sample(pool, min(n_eval, len(pool)))
         ids     = {bench.get_id(ex) for ex in eval_ex}
         training_ids[sid] = ids
@@ -269,6 +305,7 @@ async def evaluate_scenario(
     executor_llm: LLMConfig,
     eval_rounds: int,
     api_sem: asyncio.Semaphore | None = None,
+    token_unit: str = "query",
 ) -> dict:
     from ReMAS.evaluate.runner import WorkflowRunner
 
@@ -287,12 +324,14 @@ async def evaluate_scenario(
             {"round": r, "query_index": idx, **_drop_execution_trace(record)}
             for idx, record in enumerate(examples)
         ]
-        n_success = result.n_examples - result.n_errors
+        n_scored_units = result.n_scored_units or result.n_examples
+        n_success = result.accuracy * n_scored_units
         rounds.append(
             {
                 "round":      r,
                 "score":      result.accuracy,
                 "n_queries":  result.n_examples,
+                "n_scored_units": n_scored_units,
                 "n_success":  n_success,
                 "n_errors":   result.n_errors,
                 "avg_tokens": result.avg_tokens.total,
@@ -304,7 +343,8 @@ async def evaluate_scenario(
         print(
             f"{prefix}: {result.accuracy:.4f}  "
             f"errors={result.n_errors}/{result.n_examples}  "
-            f"avg_tokens/query={result.avg_tokens.total:.1f}"
+            f"scored_units={n_scored_units}  "
+            f"avg_tokens/{token_unit}={result.avg_tokens.total:.1f}"
         )
 
     scores         = [float(r["score"])      for r in rounds]
@@ -319,7 +359,7 @@ async def evaluate_scenario(
             f"  Mean: {score_mean:.4f}  "
             f"std={score_std:.4f}  "
             f"stderr={score_stderr:.4f}  "
-            f"avg_tokens/query={_mean(token_avgs):.1f}"
+            f"avg_tokens/{token_unit}={_mean(token_avgs):.1f}"
         )
 
     return {
@@ -328,8 +368,10 @@ async def evaluate_scenario(
         "score_stderr": score_stderr,
         "n_rounds":     eval_rounds,
         "n_queries":    len(queries),
+        "n_scored_units": rounds[0]["n_scored_units"] if rounds else 0,
         "n_success":    _mean(success_counts),
         "avg_tokens":   _mean(token_avgs),
+        "token_unit":   token_unit,
         "rounds":       rounds,
     }
 
@@ -370,6 +412,7 @@ def save_results(
             n_rounds     = int(info.get("n_rounds", 1))
             score_std    = float(info.get("score_std", 0.0))
             score_stderr = float(info.get("score_stderr", 0.0))
+            token_unit   = info.get("token_unit", "query")
             score_suffix = (
                 f" +/- {score_std:.4f}  stderr={score_stderr:.4f}"
                 if n_rounds > 1
@@ -378,20 +421,23 @@ def save_results(
             f.write(
                 f"  {sid:<35s}  score={info['score']:.4f}"
                 f"{score_suffix}"
-                f"  ({_format_count(info['n_success'])}/{info['n_queries']})"
-                f"  avg_tokens/query={info['avg_tokens']:.1f}\n"
+                f"  ({_format_count(info['n_success'])}/"
+                f"{info.get('n_scored_units', info['n_queries'])})"
+                f"  avg_tokens/{token_unit}={info['avg_tokens']:.1f}\n"
             )
             if n_rounds > 1:
                 for round_info in info.get("rounds", []):
                     f.write(
                         f"    round {round_info['round']:<2d}"
                         f" score={round_info['score']:.4f}"
-                        f" ({round_info['n_success']}/{round_info['n_queries']})"
-                        f" avg_tokens/query={round_info['avg_tokens']:.1f}\n"
+                        f" ({_format_count(round_info['n_success'])}/"
+                        f"{round_info.get('n_scored_units', round_info['n_queries'])})"
+                        f" avg_tokens/{token_unit}={round_info['avg_tokens']:.1f}\n"
                     )
+        overall_token_unit = "subproblem" if experiment == "scicode" else "query"
         f.write(
             f"\n  {'AVERAGE':<35s}  score={avg_score:.4f}"
-            f"  avg_tokens/query={avg_tokens:.1f}\n"
+            f"  avg_tokens/{overall_token_unit}={avg_tokens:.1f}\n"
         )
         f.write("=" * 70 + "\n")
 
@@ -415,6 +461,7 @@ def save_results(
         "averages": {
             "score": avg_score,
             "avg_tokens": avg_tokens,
+            "token_unit": overall_token_unit,
         },
     }
     json_file.write_text(json.dumps(json_payload, indent=2, default=str), encoding="utf-8")
@@ -434,6 +481,8 @@ async def main() -> None:
     artifact_root  = load_artifact_root(args.experiment)
     results_data   = load_results_data(artifact_root)
     config         = load_config(artifact_root)
+    if args.experiment == "scicode":
+        args.scicode_split_seed = int(config.get("seed", args.scicode_split_seed))
     best_member    = find_best_member(results_data)
     member_id      = best_member["id"]
     scenario_ids: list[str] = config.get("scenarios", [])
@@ -451,6 +500,7 @@ async def main() -> None:
 
     eval_rng = random.Random(args.seed)
     api_sem = asyncio.Semaphore(args.api_concurrency) if args.api_concurrency else None
+    token_unit = "subproblem" if args.experiment == "scicode" else "query"
     results: dict[str, dict] = {}
 
     for i, sid in enumerate(scenario_ids, 1):
@@ -469,7 +519,8 @@ async def main() -> None:
             results[sid] = {
                 "score": 0.0, "score_std": 0.0, "score_stderr": 0.0,
                 "n_rounds": args.num_eval_rounds, "n_queries": 0,
-                "n_success": 0, "avg_tokens": 0.0, "rounds": [],
+                "n_success": 0, "avg_tokens": 0.0,
+                "token_unit": token_unit, "rounds": [],
             }
             continue
 
@@ -480,7 +531,8 @@ async def main() -> None:
             results[sid] = {
                 "score": 0.0, "score_std": 0.0, "score_stderr": 0.0,
                 "n_rounds": args.num_eval_rounds, "n_queries": len(queries),
-                "n_success": 0, "avg_tokens": 0.0, "rounds": [],
+                "n_success": 0, "avg_tokens": 0.0,
+                "token_unit": token_unit, "rounds": [],
             }
             continue
 
@@ -492,6 +544,7 @@ async def main() -> None:
             executor_llm  = executor_llm,
             eval_rounds   = args.num_eval_rounds,
             api_sem       = api_sem,
+            token_unit    = token_unit,
         )
 
     avg_score  = sum(v["score"]      for v in results.values()) / max(len(results), 1)
@@ -507,11 +560,17 @@ async def main() -> None:
                 f"  {sid:<35s}  {info['score']:.4f}"
                 f" +/- {info.get('score_std', 0.0):.4f}"
                 f"  stderr: {info.get('score_stderr', 0.0):.4f}"
-                f"  avg_tokens/query: {info['avg_tokens']:.1f}"
+                f"  avg_tokens/{token_unit}: {info['avg_tokens']:.1f}"
             )
         else:
-            print(f"  {sid:<35s}  {info['score']:.4f}  avg_tokens/query: {info['avg_tokens']:.1f}")
-    print(f"\n  {'AVERAGE':<35s}  {avg_score:.4f}  avg_tokens/query: {avg_tokens:.1f}")
+            print(
+                f"  {sid:<35s}  {info['score']:.4f}  "
+                f"avg_tokens/{token_unit}: {info['avg_tokens']:.1f}"
+            )
+    print(
+        f"\n  {'AVERAGE':<35s}  {avg_score:.4f}  "
+        f"avg_tokens/{token_unit}: {avg_tokens:.1f}"
+    )
     print("=" * 70)
 
     config["best_fitness"] = best_member["fitness"]

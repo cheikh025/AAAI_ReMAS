@@ -48,6 +48,7 @@ scripts/
 ├── experiment_mmlu_pro.py  MMLU-Pro evolutionary search
 ├── experiment_math.py      MATH evolutionary search
 ├── experiment_fullstack.py FullStackBench evolutionary search
+├── experiment_scicode.py   SciCode trajectory search
 ├── eval_best_workflow.py   held-out evaluation for the best saved member
 ├── visualize_run.py        interactive search-tree visualization
 └── debug_describer.py      scenario-describer debugging utility
@@ -105,6 +106,24 @@ FullStackBench:
 python3 scripts/experiment_fullstack.py
 ```
 
+SciCode (Mathematics, Physics, and Material Science):
+
+```bash
+mkdir -p ~/.ReMAS/data/scicode
+# Download the official numeric test data and save it as:
+# ~/.ReMAS/data/scicode/test_data.h5
+python3 scripts/experiment_scicode.py
+```
+
+The numeric target file is distributed through the
+[official SciCode download folder](https://drive.google.com/drive/folders/1W5GZW6_bdiDAiipuFMqdUhvUaHIj6-pR?usp=drive_link).
+
+SciCode uses three complete main problems per field for search and up to ten
+different main problems per field for held-out evaluation. Subproblems execute
+sequentially inside each main problem, while fitness is the total subproblem
+pass rate. The evaluator follows SciCode's direct Python subprocess evaluator;
+it does not require Docker.
+
 Useful shared options:
 
 ```bash
@@ -140,6 +159,7 @@ examples:
 python3 scripts/eval_best_workflow.py --experiment mmlu_pro
 python3 scripts/eval_best_workflow.py --experiment math
 python3 scripts/eval_best_workflow.py --experiment fullstack
+python3 scripts/eval_best_workflow.py --experiment scicode --num-eval-queries 10
 ```
 
 This writes both a text summary and a detailed JSON file under
@@ -172,6 +192,7 @@ Each experiment writes to one artifact root:
 artifacts/mmlu_pro/
 artifacts/math/
 artifacts/fullstack/
+artifacts/scicode/
 ```
 
 Typical contents:
@@ -258,4 +279,4 @@ benchmark scenario slices and defaults.
 - LLM structured-output calls can receive `--search-seed` when the provider supports it.
 - Benchmark data is loaded under `~/.ReMAS/data/` by default.
 - FullStackBench results depend on the configured sandbox endpoint.
-- Prompt optimization is disabled by default in all three experiment scripts.
+- Prompt optimization is disabled by default in the standard experiment scripts.

@@ -15,6 +15,7 @@ from ReMAS.core.llm import LLMConfig
 from ReMAS.core.persistence import PersistenceManager
 from ReMAS.core.population import Member, Population
 from ReMAS.evaluate.runner import WorkflowRunner
+from ReMAS.evaluate.utils import reconstruct_execution_tokens
 from ReMAS.search.mutator import TopologyMutator
 from ReMAS.search.seeder import TopologySeeder
 
@@ -183,7 +184,8 @@ class RobustOptimizer:
         for scenario in self._scenarios:
             sid = scenario["id"]
             bench = scenario.get("benchmark") or self._benchmark
-            pool = bench.get_data_by_mode(mode="test")
+            search_mode = scenario.get("search_mode", "test")
+            pool = bench.get_data_by_mode(mode=search_mode)
             eval_data[sid] = self._rng.sample(
                 pool,
                 min(self._final_eval_examples, len(pool)),
@@ -293,9 +295,9 @@ class RobustOptimizer:
             qe = json.loads(meta_file.read_text(encoding="utf-8")).get("quick_eval")
             if qe is None:
                 continue
-            n = qe["n_examples"]
-            exec_prompt     += round(qe["avg_tokens"]["prompt"]     * n)
-            exec_completion += round(qe["avg_tokens"]["completion"] * n)
+            prompt_tokens, completion_tokens = reconstruct_execution_tokens(qe)
+            exec_prompt += prompt_tokens
+            exec_completion += completion_tokens
         executor_tok = {
             "prompt_tokens":     exec_prompt,
             "completion_tokens": exec_completion,

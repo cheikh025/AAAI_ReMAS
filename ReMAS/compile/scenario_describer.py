@@ -55,7 +55,16 @@ class ScenarioDescriber:
         output_keys = benchmark.get_output_keys() or []
 
         parts = []
+        has_custom_formatter = (
+            type(benchmark).format_example_for_grounding
+            is not Benchmark.format_example_for_grounding
+        )
         for i, ex in enumerate(subset, 1):
+            if has_custom_formatter:
+                parts.append(
+                    f"Example {i}:\n{benchmark.format_example_for_grounding(ex)}"
+                )
+                continue
             lines = []
             for key in input_keys:
                 if key in ex:

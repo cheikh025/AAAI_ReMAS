@@ -2,9 +2,10 @@
 Recompute true execution token spend from saved artifacts.
 
 Walks: members/<member_id>/<scenario_id>/candidates/<cand_id>/meta.json
-Sums quick_eval.avg_tokens * n_examples for every candidate (winner + losers,
-all members including pruned ones). Full prompt/completion split available
-directly — no derived loser fields needed.
+Sums quick_eval.avg_tokens * n_scored_units for every candidate (winner +
+losers, all members including pruned ones). Older artifacts without
+n_scored_units fall back to n_examples. Full prompt/completion split is
+available directly — no derived loser fields needed.
 
 Usage:
     python scripts/recompute_execution_tokens.py artifacts/mmlu_pro
@@ -13,6 +14,12 @@ Usage:
 import json
 import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ReMAS.evaluate.utils import reconstruct_execution_tokens
 
 
 def recompute(run_dir: Path) -> None:
@@ -40,9 +47,7 @@ def recompute(run_dir: Path) -> None:
             skipped += 1
             continue
 
-        n  = qe["n_examples"]
-        p  = round(qe["avg_tokens"]["prompt"]     * n)
-        c  = round(qe["avg_tokens"]["completion"] * n)
+        p, c = reconstruct_execution_tokens(qe)
 
         exec_prompt     += p
         exec_completion += c

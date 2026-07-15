@@ -131,6 +131,7 @@ class PersistenceManager:
         return {
             "accuracy": score.accuracy,
             "n_examples": score.n_examples,
+            "n_scored_units": score.n_scored_units,
             "n_errors": score.n_errors,
             "avg_tokens": score.avg_tokens.model_dump(),
         }
