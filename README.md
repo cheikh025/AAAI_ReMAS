@@ -134,12 +134,19 @@ python3 scripts/experiment_mind2web.py \
   --top-k 20
 ```
 
-Download the official
-[`scores_all_data.pkl`](https://huggingface.co/datasets/osunlp/Mind2Web/blob/main/scores_all_data.pkl)
-candidate-output file and place it at
-`~/.ReMAS/data/mind2web/scores_all_data.pkl` before starting the experiment.
-The benchmark loads that pickle directly, following the official Mind2Web action
-prediction data path; it does not run a ranking model or convert the file.
+Download and prepare the complete official train split and saved candidate ranks
+before starting the experiment:
+
+```bash
+python3 scripts/download_mind2web_data.py
+```
+
+The source train shards are approximately 5.93 GB and contain 1,009 tasks; the
+official `scores_all_data.pkl` ranking file adds 245 MB. Hugging Face cache
+preparation requires additional disk space. The downloader is pinned to the
+official dataset revision, verifies the ranking file and task count, and does not
+download the official test archive or any model weights. The experiment reuses
+the prepared cache directly.
 
 One sampled Mind2Web example is one complete task. Its actions execute in
 separate causal workflow calls with gold preceding actions, and search fitness

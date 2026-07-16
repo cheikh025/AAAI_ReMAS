@@ -40,6 +40,8 @@ from ReMAS.experiments.common import (
 configure_logging(level=logging.WARNING, package_level=logging.DEBUG)
 
 OUTPUT_DIR = ROOT / "artifacts" / "mind2web"
+DEEPSEEK_ONLY_PROVIDER = {"only": ["deepseek"], "allow_fallbacks": False}
+NO_REASONING = {"effort": "none"}
 
 # Only these three top-level domains occur in the official training pool. Information
 # and Service are cross-domain test domains and must not enter search or grounding.
@@ -68,6 +70,17 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     resolve_llm_args(args)
     return args
+
+
+def apply_mind2web_llm_routing(args: argparse.Namespace, *configs) -> None:
+    """Honor the Mind2Web OpenRouter choice without changing other experiments."""
+    if args.llm_backend != "openrouter":
+        return
+    for config in configs:
+        config.provider = dict(DEEPSEEK_ONLY_PROVIDER)
+        config.reasoning = dict(NO_REASONING)
+        config.reasoning_effort = None
+        config.thinking = None
 
 
 def build_scenarios(
@@ -114,21 +127,33 @@ async def main() -> None:
     api_key = get_api_key(args)
     topology_llm, compiler_llm = build_optimizer_llms(args, api_key)
     executor_llm = build_executor_llm_config(args, api_key)
+    apply_mind2web_llm_routing(args, topology_llm, compiler_llm, executor_llm)
+
+    data_dir = Path(args.mind2web_data_dir).expanduser()
 
     scenarios = build_scenarios(
         args.top_k,
-        args.mind2web_data_dir,
+        str(data_dir),
         args.final_eval_examples,
     )
     # Every scenario supplies its own filtered benchmark. Reusing the first avoids a
     # redundant unfiltered dataset construction for the selector fallback.
     benchmark = scenarios[0]["benchmark"]
 
+    header_lines = []
+    if args.llm_backend == "openrouter":
+        header_lines.extend([
+            ("Provider", "DeepSeek only; fallbacks disabled"),
+            ("Thinking", "disabled for every Mind2Web LLM call"),
+        ])
     print_run_header(
         "ReMAS — Mind2Web Experiment",
         args,
         scenario_label="Domains",
         scenario_values=list(DOMAINS.keys()),
+        extra_lines=header_lines,
+        optimizer_reasoning_label="none" if args.llm_backend == "openrouter" else None,
+        executor_reasoning_label="none" if args.llm_backend == "openrouter" else None,
     )
 
     task_desc = (

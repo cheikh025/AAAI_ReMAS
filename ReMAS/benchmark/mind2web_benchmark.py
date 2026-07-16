@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 _LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 _DEFAULT_TOP_K = 20
+MIND2WEB_DATASET_ID = "osunlp/Mind2Web"
+MIND2WEB_DATASET_REVISION = "17ece8eb89862368edc0cc806acee6fca5163474"
+MIND2WEB_TRAIN_TASKS = 1009
 
 
 def _action_text(operation: Any, value: Any) -> str:
@@ -95,6 +98,8 @@ class Mind2Web(Benchmark):
             "data_dir": self.path,
             "candidate_source": "official_saved_deberta_ranks",
             "score_file": self.score_file,
+            "dataset_id": MIND2WEB_DATASET_ID,
+            "dataset_revision": MIND2WEB_DATASET_REVISION,
             "top_k": self.top_k,
             "context": "official_pruned_cleaned_html",
             "prune_max_depth": 5,
@@ -139,8 +144,13 @@ class Mind2Web(Benchmark):
 
         cache_dir = os.path.join(self.path, "cache")
         os.makedirs(cache_dir, exist_ok=True)
-        logger.info("Loading osunlp/Mind2Web public train split ...")
-        ds = load_dataset("osunlp/Mind2Web", split="train", cache_dir=cache_dir)
+        logger.info("Loading the complete official Mind2Web public train split ...")
+        ds = load_dataset(
+            MIND2WEB_DATASET_ID,
+            split="train",
+            cache_dir=cache_dir,
+            revision=MIND2WEB_DATASET_REVISION,
+        )
 
         try:
             data = [self._build_example(row) for row in ds]

@@ -208,10 +208,12 @@ def print_run_header(
     scenario_label: str,
     scenario_values: Any,
     extra_lines: list[tuple[str, Any]] | None = None,
+    optimizer_reasoning_label: str | None = None,
+    executor_reasoning_label: str | None = None,
 ) -> None:
     b = BACKENDS[args.llm_backend]
-    opt_r = _reasoning_label(b, "optimizer")
-    exe_r = _reasoning_label(b, "executor")
+    opt_r = optimizer_reasoning_label or _reasoning_label(b, "optimizer")
+    exe_r = executor_reasoning_label or _reasoning_label(b, "executor")
     print("═" * 64)
     print(f"  {title}")
     print("═" * 64)
