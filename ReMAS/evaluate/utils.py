@@ -65,11 +65,16 @@ def score_from_result(result: dict) -> float:
 
 def reconstruct_execution_tokens(eval_summary: dict[str, Any]) -> tuple[int, int]:
     """Reconstruct prompt/completion totals from per-scored-unit averages."""
+    n_token_units = eval_summary.get("n_token_units")
     n_scored_units = eval_summary.get("n_scored_units")
     unit_count = (
-        int(n_scored_units)
-        if n_scored_units is not None
-        else int(eval_summary["n_examples"])
+        int(n_token_units)
+        if n_token_units is not None
+        else (
+            int(n_scored_units)
+            if n_scored_units is not None
+            else int(eval_summary["n_examples"])
+        )
     )
     avg_tokens = eval_summary["avg_tokens"]
     return (

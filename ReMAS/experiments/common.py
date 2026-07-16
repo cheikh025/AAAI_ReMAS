@@ -71,12 +71,6 @@ def _reasoning_label(b: dict[str, Any], role: str) -> str:
 
 def add_common_experiment_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--seed-population-size",
-        type=int,
-        default=3,
-        help="Number of initial seed topologies to generate and evaluate.",
-    )
-    parser.add_argument(
         "--population-size",
         type=int,
         default=5,
@@ -232,8 +226,7 @@ def print_run_header(
         print(f"  {label:<16}: {value}")
     print(f"  {scenario_label:<16}: {scenario_values}")
     print(
-        f"  Seeds           : {args.seed_population_size}"
-        f"  |  Population: {args.population_size}"
+        f"  Population      : {args.population_size}"
         f"  |  Generations: {args.generation_limit}"
         f"  |  Children/gen: {args.mutations_per_generation}"
     )
@@ -294,7 +287,6 @@ def save_population_report(
         f"Timestamp     : {timestamp}",
         f"Backend       : {args.llm_backend}",
         f"Seed          : {args.seed}",
-        f"Seed members  : {args.seed_population_size}",
         f"Population    : {args.population_size}",
         f"Generations   : {args.generation_limit}",
         f"Children/gen  : {args.mutations_per_generation}",

@@ -132,8 +132,10 @@ class PersistenceManager:
             "accuracy": score.accuracy,
             "n_examples": score.n_examples,
             "n_scored_units": score.n_scored_units,
+            "n_token_units": score.n_token_units,
             "n_errors": score.n_errors,
             "avg_tokens": score.avg_tokens.model_dump(),
+            "metrics": score.metrics,
         }
 
     def _member_summary(self, member: Member, include_topology: bool = False) -> dict[str, Any]:

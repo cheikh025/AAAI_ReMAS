@@ -12,8 +12,9 @@ default and should be treated as off for the standard experiment scripts unless
 
 The system has two main stages:
 
-1. Generate and mutate candidate multi-agent topologies.
-2. Compile each topology into a concrete DSPy `Workflow` and evaluate it.
+1. Start from a fixed minimal single-node topology (`node(N1, cot)`) and mutate
+   candidate multi-agent topologies from it across generations.
+2. Compile each topology into a concrete `Workflow` and evaluate it.
 
 The main entrypoint is `RobustOptimizer`, which wires together topology search,
 compilation, evaluation, population selection, and artifact persistence.
@@ -22,7 +23,7 @@ compilation, evaluation, population selection, and artifact persistence.
 
 ```text
 RobustOptimizer
-├── TopologySeeder          initial topology population
+├── SEED_TOPOLOGY           fixed single-node baseline seed (seeder bypassed)
 ├── TopologyMutator         topology mutation across generations
 ├── CompilationSelector     per-scenario compile/evaluate/select loop
 │   ├── TopologyCompiler    topology DSL -> DSPy Workflow code
@@ -48,6 +49,7 @@ scripts/
 ├── experiment_mmlu_pro.py  MMLU-Pro evolutionary search
 ├── experiment_math.py      MATH evolutionary search
 ├── experiment_fullstack.py FullStackBench evolutionary search
+├── experiment_mind2web.py  Mind2Web causal train-split proxy
 ├── experiment_scicode.py   SciCode trajectory search
 ├── eval_best_workflow.py   held-out evaluation for the best saved member
 ├── visualize_run.py        interactive search-tree visualization
@@ -124,10 +126,35 @@ sequentially inside each main problem, while fitness is the total subproblem
 pass rate. The evaluator follows SciCode's direct Python subprocess evaluator;
 it does not require Docker.
 
+Mind2Web ranked/pruned train-split proxy (Travel, Shopping, and Entertainment):
+
+```bash
+python3 scripts/experiment_mind2web.py \
+  --final-eval-examples 20 \
+  --top-k 20
+```
+
+Download the official
+[`scores_all_data.pkl`](https://huggingface.co/datasets/osunlp/Mind2Web/blob/main/scores_all_data.pkl)
+candidate-output file and place it at
+`~/.ReMAS/data/mind2web/scores_all_data.pkl` before starting the experiment.
+The benchmark loads that pickle directly, following the official Mind2Web action
+prediction data path; it does not run a ranking model or convert the file.
+
+One sampled Mind2Web example is one complete task. Its actions execute in
+separate causal workflow calls with gold preceding actions, and search fitness
+is task-macro Step Success Rate. Held-out evaluation defaults to 100 different
+public-train tasks per domain. Candidate selection always uses the official saved
+DeBERTa ranks, and page context always uses the official candidate-neighborhood
+DOM pruning and compact tree representation. Gold candidates are not injected, so
+ranker misses score zero. This remains a public-train, one-workflow-call proxy and
+is not directly comparable to the official test-set/tournament numbers. Token
+averages and the soft token-budget penalty are normalized per action, while fitness
+remains equally weighted per task.
+
 Useful shared options:
 
 ```bash
---seed-population-size
 --population-size
 --generation-limit
 --mutations-per-generation
@@ -141,8 +168,8 @@ Useful shared options:
 --enable-prompt-optimization / --no-enable-prompt-optimization
 ```
 
-`--seed-population-size` controls how many initial seed topologies are generated.
-`--population-size` controls how many evaluated members are retained.
+`--population-size` controls how many evaluated members are retained. Every run
+starts from the fixed single-node seed topology `node(N1, cot)`.
 
 Prompt optimization defaults to off:
 
@@ -159,6 +186,7 @@ examples:
 python3 scripts/eval_best_workflow.py --experiment mmlu_pro
 python3 scripts/eval_best_workflow.py --experiment math
 python3 scripts/eval_best_workflow.py --experiment fullstack
+python3 scripts/eval_best_workflow.py --experiment mind2web --num-eval-queries 100
 python3 scripts/eval_best_workflow.py --experiment scicode --num-eval-queries 10
 ```
 
@@ -192,6 +220,7 @@ Each experiment writes to one artifact root:
 artifacts/mmlu_pro/
 artifacts/math/
 artifacts/fullstack/
+artifacts/mind2web/
 artifacts/scicode/
 ```
 
@@ -222,7 +251,7 @@ members/
 Key files:
 
 - `config.json`: saved run settings, models, seeds, scenarios, and search limits.
-- `seeder_output.json`: generated initial topology candidates.
+- `seeder_output.json`: the fixed single-node seed topology.
 - `scenario_descriptions.json`: grounded scenario descriptions when enabled.
 - `generations/g*.json`: ranked population snapshots.
 - `members/<member_id>/topology.json`: topology DSL and rationale.
@@ -259,7 +288,6 @@ optimizer = RobustOptimizer(
     scenarios=[],
     task_description="Answer academic multiple-choice questions.",
     output_dir=Path("artifacts/example"),
-    seed_population_size=3,
     population_size=5,
     generation_limit=10,
     compilations_per_scenario=2,

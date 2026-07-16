@@ -80,6 +80,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scicode-evaluation-timeout", type=int, default=1800)
     parser.add_argument("--scicode-split-seed", type=int, default=42)
 
+    # Mind2Web uses one mandatory ranked/pruned pipeline. Top-K is restored from
+    # the search artifact so held-out evaluation cannot silently change it.
+    parser.add_argument("--mind2web-data-dir", default=None)
+
     args = parser.parse_args()
     resolve_llm_args(args)
     return args
@@ -104,7 +108,11 @@ def _make_benchmark(experiment: str, scenario_id: str, args: argparse.Namespace)
     if experiment == "mind2web":
         from ReMAS.benchmark.mind2web_benchmark import DomainMind2WebBenchmark
         domain = _MIND2WEB_ID_TO_DOMAIN.get(scenario_id, scenario_id)
-        return DomainMind2WebBenchmark(domain=domain)
+        return DomainMind2WebBenchmark(
+            domain=domain,
+            path=args.mind2web_data_dir,
+            top_k=args.mind2web_top_k,
+        )
     if experiment == "scicode":
         from ReMAS.benchmark.scicode_benchmark import SciCodeBenchmark
         return SciCodeBenchmark(
@@ -188,6 +196,24 @@ def load_config(artifact_root: Path) -> dict:
         return json.load(f)
 
 
+def apply_mind2web_config(args: argparse.Namespace, config: dict) -> None:
+    """Restore and validate the mandatory ranked/pruned Mind2Web configuration."""
+    benchmark_config = config.get("benchmark_config") or {}
+    if (
+        benchmark_config.get("candidate_source") != "official_saved_deberta_ranks"
+        or benchmark_config.get("context") != "official_pruned_cleaned_html"
+    ):
+        raise ValueError(
+            "This Mind2Web artifact predates the mandatory ranked/pruned benchmark. "
+            "Run scripts/experiment_mind2web.py again before held-out evaluation."
+        )
+    if args.mind2web_data_dir is None:
+        args.mind2web_data_dir = benchmark_config.get(
+            "data_dir", os.path.expanduser("~/.ReMAS/data/mind2web")
+        )
+    args.mind2web_top_k = int(benchmark_config.get("top_k", 20))
+
+
 def find_best_member(results_data: dict) -> dict:
     members = [m for m in results_data.get("members", []) if m.get("fitness") is not None]
     if not members:
@@ -246,6 +272,30 @@ def reproduce_training_ids(config: dict, experiment: str, args: argparse.Namespa
         print(f"  Reproduced {len(ids)} training IDs for '{sid}'")
 
     return training_ids
+
+
+def load_saved_training_ids(artifact_root: Path, scenario_ids: list[str]) -> dict[str, set] | None:
+    """Read the exact search task IDs persisted by the optimizer.
+
+    This is more robust than replaying random sampling against a dataset whose order
+    or preprocessing may change between search and held-out evaluation.
+    """
+    path = artifact_root / "eval_data.jsonl"
+    if not path.is_file():
+        return None
+    ids: dict[str, set] = {scenario_id: set() for scenario_id in scenario_ids}
+    with path.open(encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSON in {path} at line {line_number}: {exc}") from exc
+            scenario_id = str(record.get("scenario_id", ""))
+            if scenario_id in ids and record.get("id") is not None:
+                ids[scenario_id].add(record["id"])
+    return ids
 
 
 # ─── Held-out sampling ────────────────────────────────────────────────────────
@@ -324,7 +374,16 @@ async def evaluate_scenario(
             {"round": r, "query_index": idx, **_drop_execution_trace(record)}
             for idx, record in enumerate(examples)
         ]
-        n_scored_units = result.n_scored_units or result.n_examples
+        n_scored_units = (
+            result.n_scored_units
+            if result.n_scored_units is not None
+            else result.n_examples
+        )
+        n_token_units = (
+            result.n_token_units
+            if result.n_token_units is not None
+            else n_scored_units
+        )
         n_success = result.accuracy * n_scored_units
         rounds.append(
             {
@@ -332,9 +391,11 @@ async def evaluate_scenario(
                 "score":      result.accuracy,
                 "n_queries":  result.n_examples,
                 "n_scored_units": n_scored_units,
+                "n_token_units": n_token_units,
                 "n_success":  n_success,
                 "n_errors":   result.n_errors,
                 "avg_tokens": result.avg_tokens.total,
+                "metrics":    result.metrics,
                 "examples":   examples,
             }
         )
@@ -344,6 +405,7 @@ async def evaluate_scenario(
             f"{prefix}: {result.accuracy:.4f}  "
             f"errors={result.n_errors}/{result.n_examples}  "
             f"scored_units={n_scored_units}  "
+            f"token_units={n_token_units}  "
             f"avg_tokens/{token_unit}={result.avg_tokens.total:.1f}"
         )
 
@@ -353,6 +415,21 @@ async def evaluate_scenario(
     score_mean     = _mean(scores)
     score_std      = _std(scores)
     score_stderr   = score_std / (len(scores) ** 0.5) if scores else 0.0
+    metric_keys = sorted(
+        {
+            key
+            for round_info in rounds
+            for key, value in round_info.get("metrics", {}).items()
+            if isinstance(value, (int, float))
+        }
+    )
+    metrics = {
+        key: _mean([
+            float(round_info.get("metrics", {}).get(key, 0.0))
+            for round_info in rounds
+        ])
+        for key in metric_keys
+    }
 
     if eval_rounds > 1:
         print(
@@ -369,9 +446,11 @@ async def evaluate_scenario(
         "n_rounds":     eval_rounds,
         "n_queries":    len(queries),
         "n_scored_units": rounds[0]["n_scored_units"] if rounds else 0,
+        "n_token_units": rounds[0]["n_token_units"] if rounds else 0,
         "n_success":    _mean(success_counts),
         "avg_tokens":   _mean(token_avgs),
         "token_unit":   token_unit,
+        "metrics":      metrics,
         "rounds":       rounds,
     }
 
@@ -406,6 +485,13 @@ def save_results(
         f.write(f"Queries/scenario:   {args.num_eval_queries}\n")
         f.write(f"Eval rounds:        {args.num_eval_rounds}\n")
         f.write(f"Sampling seed:      {args.seed}\n")
+        if experiment == "mind2web":
+            benchmark_config = config.get("benchmark_config") or {}
+            f.write("Candidates:         official saved DeBERTa ranks\n")
+            f.write("Page context:       official pruned cleaned HTML\n")
+            f.write(f"Candidate top-K:    {benchmark_config.get('top_k', 20)}\n")
+            f.write("Primary metric:     task-macro Step Success Rate\n")
+            f.write("Official comparable: no (public train split; ReMAS one-call action policy)\n")
         f.write(f"Date:               {timestamp}\n")
         f.write("-" * 70 + "\n\n")
         for sid, info in results.items():
@@ -418,23 +504,56 @@ def save_results(
                 if n_rounds > 1
                 else ""
             )
+            if experiment == "mind2web":
+                unit_summary = (
+                    f"tasks={info.get('n_scored_units', info['n_queries'])}"
+                    f"  actions={info.get('n_token_units', 0)}"
+                )
+            else:
+                unit_summary = (
+                    f"({_format_count(info['n_success'])}/"
+                    f"{info.get('n_scored_units', info['n_queries'])})"
+                )
             f.write(
                 f"  {sid:<35s}  score={info['score']:.4f}"
-                f"{score_suffix}"
-                f"  ({_format_count(info['n_success'])}/"
-                f"{info.get('n_scored_units', info['n_queries'])})"
+                f"{score_suffix}  {unit_summary}"
                 f"  avg_tokens/{token_unit}={info['avg_tokens']:.1f}\n"
             )
+            if experiment == "mind2web":
+                metrics = info.get("metrics", {})
+                f.write(
+                    "    "
+                    f"element={float(metrics.get('macro_element_acc', 0.0)):.4f}  "
+                    f"op_f1={float(metrics.get('macro_op_f1', metrics.get('macro_action_f1', 0.0))):.4f}  "
+                    f"step_sr={float(metrics.get('macro_step_success_rate', info['score'])):.4f}  "
+                    f"task_sr={float(metrics.get('task_success_rate', 0.0)):.4f}  "
+                    f"candidate_recall={float(metrics.get('macro_candidate_recall', 0.0)):.4f}  "
+                    f"steps={_format_count(metrics.get('n_steps', 0))}\n"
+                )
             if n_rounds > 1:
                 for round_info in info.get("rounds", []):
+                    if experiment == "mind2web":
+                        round_units = (
+                            f"tasks={round_info.get('n_scored_units', round_info['n_queries'])}"
+                            f" actions={round_info.get('n_token_units', 0)}"
+                        )
+                    else:
+                        round_units = (
+                            f"({_format_count(round_info['n_success'])}/"
+                            f"{round_info.get('n_scored_units', round_info['n_queries'])})"
+                        )
                     f.write(
                         f"    round {round_info['round']:<2d}"
                         f" score={round_info['score']:.4f}"
-                        f" ({_format_count(round_info['n_success'])}/"
-                        f"{round_info.get('n_scored_units', round_info['n_queries'])})"
+                        f" {round_units}"
                         f" avg_tokens/{token_unit}={round_info['avg_tokens']:.1f}\n"
                     )
-        overall_token_unit = "subproblem" if experiment == "scicode" else "query"
+        if experiment == "scicode":
+            overall_token_unit = "subproblem"
+        elif experiment == "mind2web":
+            overall_token_unit = "action"
+        else:
+            overall_token_unit = "query"
         f.write(
             f"\n  {'AVERAGE':<35s}  score={avg_score:.4f}"
             f"  avg_tokens/{overall_token_unit}={avg_tokens:.1f}\n"
@@ -445,6 +564,7 @@ def save_results(
         "experiment": experiment,
         "member_id": member_id,
         "training_fitness": config.get("best_fitness", "n/a"),
+        "benchmark_config": config.get("benchmark_config", {}),
         "artifact_root": str(artifact_root),
         "timestamp": timestamp,
         "sampling_seed": args.seed,
@@ -481,6 +601,8 @@ async def main() -> None:
     artifact_root  = load_artifact_root(args.experiment)
     results_data   = load_results_data(artifact_root)
     config         = load_config(artifact_root)
+    if args.experiment == "mind2web":
+        apply_mind2web_config(args, config)
     if args.experiment == "scicode":
         args.scicode_split_seed = int(config.get("seed", args.scicode_split_seed))
     best_member    = find_best_member(results_data)
@@ -494,13 +616,30 @@ async def main() -> None:
     print(f"Queries/scenario: {args.num_eval_queries}  |  rounds: {args.num_eval_rounds}  |  seed: {args.seed}")
     print("=" * 70)
     print(f"Scenarios: {scenario_ids}\n")
+    if args.experiment == "mind2web":
+        print(
+            f"Mind2Web: official saved ranks, top-{args.mind2web_top_k}, "
+            "official DOM pruning; public-train proxy scores are not directly "
+            "comparable to official test results.\n"
+        )
 
-    print("Reproducing training IDs ...")
-    training_ids = reproduce_training_ids(config, args.experiment, args)
+    training_ids = load_saved_training_ids(artifact_root, scenario_ids)
+    if training_ids is not None:
+        print("Loading exact training IDs from eval_data.jsonl ...")
+        for sid in scenario_ids:
+            print(f"  Loaded {len(training_ids.get(sid, set()))} training IDs for '{sid}'")
+    else:
+        print("Reproducing training IDs ...")
+        training_ids = reproduce_training_ids(config, args.experiment, args)
 
     eval_rng = random.Random(args.seed)
     api_sem = asyncio.Semaphore(args.api_concurrency) if args.api_concurrency else None
-    token_unit = "subproblem" if args.experiment == "scicode" else "query"
+    if args.experiment == "scicode":
+        token_unit = "subproblem"
+    elif args.experiment == "mind2web":
+        token_unit = "action"
+    else:
+        token_unit = "query"
     results: dict[str, dict] = {}
 
     for i, sid in enumerate(scenario_ids, 1):
@@ -519,7 +658,8 @@ async def main() -> None:
             results[sid] = {
                 "score": 0.0, "score_std": 0.0, "score_stderr": 0.0,
                 "n_rounds": args.num_eval_rounds, "n_queries": 0,
-                "n_success": 0, "avg_tokens": 0.0,
+                "n_scored_units": 0, "n_token_units": 0,
+                "n_success": 0, "avg_tokens": 0.0, "metrics": {},
                 "token_unit": token_unit, "rounds": [],
             }
             continue
@@ -531,7 +671,8 @@ async def main() -> None:
             results[sid] = {
                 "score": 0.0, "score_std": 0.0, "score_stderr": 0.0,
                 "n_rounds": args.num_eval_rounds, "n_queries": len(queries),
-                "n_success": 0, "avg_tokens": 0.0,
+                "n_scored_units": len(queries), "n_token_units": 0,
+                "n_success": 0, "avg_tokens": 0.0, "metrics": {},
                 "token_unit": token_unit, "rounds": [],
             }
             continue
@@ -566,6 +707,15 @@ async def main() -> None:
             print(
                 f"  {sid:<35s}  {info['score']:.4f}  "
                 f"avg_tokens/{token_unit}: {info['avg_tokens']:.1f}"
+            )
+        if args.experiment == "mind2web":
+            metrics = info.get("metrics", {})
+            print(
+                " " * 39
+                + f"element={float(metrics.get('macro_element_acc', 0.0)):.4f}  "
+                + f"op_f1={float(metrics.get('macro_op_f1', metrics.get('macro_action_f1', 0.0))):.4f}  "
+                + f"task_sr={float(metrics.get('task_success_rate', 0.0)):.4f}  "
+                + f"steps={_format_count(metrics.get('n_steps', 0))}"
             )
     print(
         f"\n  {'AVERAGE':<35s}  {avg_score:.4f}  "

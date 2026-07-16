@@ -14,10 +14,10 @@ from ReMAS.compile.selector import CompilationSelector
 from ReMAS.core.llm import LLMConfig
 from ReMAS.core.persistence import PersistenceManager
 from ReMAS.core.population import Member, Population
+from ReMAS.core.topology import Topology
 from ReMAS.evaluate.runner import WorkflowRunner
 from ReMAS.evaluate.utils import reconstruct_execution_tokens
 from ReMAS.search.mutator import TopologyMutator
-from ReMAS.search.seeder import TopologySeeder
 
 
 @dataclass
@@ -26,11 +26,23 @@ class RunResult:
     generation_reached: int
 
 
+# Every run starts from this minimal single-agent baseline instead of an
+# LLM-seeded population; all structure must be earned through mutation.
+SEED_TOPOLOGY = Topology(
+    topology="node(N1, cot)",
+    structural_rationale=(
+        "Minimal single-agent baseline: one reasoning step that receives the "
+        "scenario input and produces the final output. Serves as the fitness "
+        "floor that any added coordination structure must beat."
+    ),
+)
+
+
 class RobustOptimizer:
     """
     Full evolutionary topology search.
 
-    topology_llm  : LLMConfig  - used by seeder and mutator (high temperature, structural diversity)
+    topology_llm  : LLMConfig  - used by the mutator (high temperature, structural diversity)
     compiler_llm  : LLMConfig  - used by compiler, scenario describer, and prompt proposal (low temperature, precise)
     executor_llm  : LLMConfig  - used by the workflow runner to execute compiled workflows
     """
@@ -44,7 +56,6 @@ class RobustOptimizer:
         scenarios: list[dict],
         task_description: str,
         output_dir: Path,
-        seed_population_size: int = 8,
         population_size: int = 16,
         max_topology_nodes: int = 5,
         compilations_per_scenario: int = 3,
@@ -58,25 +69,22 @@ class RobustOptimizer:
         enable_prompt_optimization: bool = True,
         enable_scenario_grounding: bool = True,
         api_concurrency: int = 32,
+        benchmark_config: dict | None = None,
     ) -> None:
         self._scenarios = scenarios
         self._task_description = task_description
         self._generation_limit = generation_limit
         self._fitness_threshold = fitness_threshold
         self._benchmark = benchmark
+        self._benchmark_config = dict(benchmark_config or {})
         self._final_eval_examples = final_eval_examples
         self._mutations_per_generation = mutations_per_generation
         self._token_budget = token_budget
         self._token_penalty_lambda = token_penalty_lambda
         self._enable_prompt_optimization = enable_prompt_optimization
         self._seed = seed
-        if seed_population_size < 1:
-            raise ValueError("seed_population_size must be at least 1.")
         if population_size < 1:
             raise ValueError("population_size must be at least 1.")
-        if population_size < seed_population_size:
-            raise ValueError("population_size must be at least seed_population_size.")
-        self._seed_population_size = seed_population_size
         self._population_size = population_size
         self._max_topology_nodes = max_topology_nodes
         self._compilations_per_scenario = compilations_per_scenario
@@ -91,7 +99,6 @@ class RobustOptimizer:
         self._api_concurrency = api_concurrency
         self._api_sem = asyncio.Semaphore(api_concurrency)
 
-        self._seeder = TopologySeeder(config=topology_llm, api_sem=self._api_sem)
         self._mutator = TopologyMutator(config=topology_llm, api_sem=self._api_sem)
         self._describer = (
             ScenarioDescriber(config=compiler_llm, api_sem=self._api_sem)
@@ -164,7 +171,8 @@ class RobustOptimizer:
                 "executor_model": self._executor_model,
                 "task_description": self._task_description,
                 "scenarios": [s["id"] for s in self._scenarios],
-                "seed_population_size": self._seed_population_size,
+                "benchmark_config": self._benchmark_config,
+                "seed_topology": SEED_TOPOLOGY.topology,
                 "population_size": self._population_size,
                 "max_topology_nodes": self._max_topology_nodes,
                 "compilations_per_scenario": self._compilations_per_scenario,
@@ -210,17 +218,9 @@ class RobustOptimizer:
                 scenario["description"] = description
             self._persistence.save_scenario_descriptions(self._scenarios)
 
-        topologies = await self._seeder.seed(
-            self._task_description,
-            n=self._seed_population_size,
-            max_nodes=self._max_topology_nodes,
-        )
-        self._persistence.save_seeder_output(topologies)
-
-        seed_members = [
-            self._member(topology=topology, generation=0)
-            for topology in topologies
-        ]
+        # Fixed minimal seed: the seeder is bypassed entirely.
+        self._persistence.save_seeder_output([SEED_TOPOLOGY])
+        seed_members = [self._member(topology=SEED_TOPOLOGY, generation=0)]
         for member in seed_members:
             self._persistence.save_member(member)
 
@@ -286,7 +286,6 @@ class RobustOptimizer:
         generation_reached = generation - 1
         self._persistence.save_final_results(generation_reached, self._population)
 
-        seeder_tok   = self._seeder.total_tokens()
         mutator_tok  = self._mutator.total_tokens()
         compiler_tok = self._selector.total_tokens()
 
@@ -305,12 +304,11 @@ class RobustOptimizer:
         }
 
         total_tok = {
-            "prompt_tokens":     seeder_tok["prompt_tokens"]     + mutator_tok["prompt_tokens"]     + compiler_tok["prompt_tokens"]     + exec_prompt,
-            "completion_tokens": seeder_tok["completion_tokens"] + mutator_tok["completion_tokens"] + compiler_tok["completion_tokens"] + exec_completion,
-            "total":             seeder_tok["total"]             + mutator_tok["total"]             + compiler_tok["total"]             + executor_tok["total"],
+            "prompt_tokens":     mutator_tok["prompt_tokens"]     + compiler_tok["prompt_tokens"]     + exec_prompt,
+            "completion_tokens": mutator_tok["completion_tokens"] + compiler_tok["completion_tokens"] + exec_completion,
+            "total":             mutator_tok["total"]             + compiler_tok["total"]             + executor_tok["total"],
         }
         self._persistence.save_token_usage({
-            "seeder":    seeder_tok,
             "mutator":   mutator_tok,
             "compiler":  compiler_tok,
             "execution": executor_tok,

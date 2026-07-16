@@ -2,10 +2,10 @@
 Recompute true execution token spend from saved artifacts.
 
 Walks: members/<member_id>/<scenario_id>/candidates/<cand_id>/meta.json
-Sums quick_eval.avg_tokens * n_scored_units for every candidate (winner +
-losers, all members including pruned ones). Older artifacts without
-n_scored_units fall back to n_examples. Full prompt/completion split is
-available directly — no derived loser fields needed.
+Sums quick_eval.avg_tokens * n_token_units for every candidate (winner +
+losers, all members including pruned ones). Older artifacts fall back first to
+n_scored_units and then to n_examples. Full prompt/completion split is available
+directly — no derived loser fields needed.
 
 Usage:
     python scripts/recompute_execution_tokens.py artifacts/mmlu_pro

@@ -106,7 +106,6 @@ async def main() -> None:
             "Produce a complete step-by-step solution with the final answer in \\boxed{}."
         ),
         output_dir=OUTPUT_DIR,
-        seed_population_size=args.seed_population_size,
         population_size=args.population_size,
         max_topology_nodes=args.max_topology_nodes,
         compilations_per_scenario=args.compilations_per_scenario,
