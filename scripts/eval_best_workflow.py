@@ -342,6 +342,20 @@ def _format_count(value: float | int) -> str:
     return str(int(value)) if value.is_integer() else f"{value:.1f}"
 
 
+def _scicode_main_summary(
+    results: dict[str, dict],
+) -> tuple[float, float, float]:
+    passed = sum(
+        float(info.get("metrics", {}).get("passed_main_problems", 0.0))
+        for info in results.values()
+    )
+    total = sum(
+        float(info.get("metrics", {}).get("total_main_problems", 0.0))
+        for info in results.values()
+    )
+    return passed, total, passed / total if total else 0.0
+
+
 def _drop_execution_trace(record: dict) -> dict:
     """Keep held-out eval JSON compact; refinement traces are saved elsewhere."""
     return {key: value for key, value in record.items() if key != "trace"}
@@ -408,6 +422,14 @@ async def evaluate_scenario(
             f"token_units={n_token_units}  "
             f"avg_tokens/{token_unit}={result.avg_tokens.total:.1f}"
         )
+        main_rate = result.metrics.get("main_problem_resolve_rate")
+        if main_rate is not None:
+            print(
+                "    Main Problem Resolve Rate: "
+                f"{float(main_rate):.4f}  "
+                f"({_format_count(result.metrics.get('passed_main_problems', 0))}/"
+                f"{_format_count(result.metrics.get('total_main_problems', 0))})"
+            )
 
     scores         = [float(r["score"])      for r in rounds]
     token_avgs     = [float(r["avg_tokens"]) for r in rounds]
@@ -492,6 +514,9 @@ def save_results(
             f.write(f"Candidate top-K:    {benchmark_config.get('top_k', 20)}\n")
             f.write("Primary metric:     task-macro Step Success Rate\n")
             f.write("Official comparable: no (public train split; ReMAS one-call action policy)\n")
+        elif experiment == "scicode":
+            f.write("Optimization fitness: Subproblem Pass Rate\n")
+            f.write("Additional metric:   Main Problem Resolve Rate\n")
         f.write(f"Date:               {timestamp}\n")
         f.write("-" * 70 + "\n\n")
         for sid, info in results.items():
@@ -530,6 +555,14 @@ def save_results(
                     f"candidate_recall={float(metrics.get('macro_candidate_recall', 0.0)):.4f}  "
                     f"steps={_format_count(metrics.get('n_steps', 0))}\n"
                 )
+            elif experiment == "scicode":
+                metrics = info.get("metrics", {})
+                f.write(
+                    "    Main Problem Resolve Rate="
+                    f"{float(metrics.get('main_problem_resolve_rate', 0.0)):.4f}  "
+                    f"({_format_count(metrics.get('passed_main_problems', 0))}/"
+                    f"{_format_count(metrics.get('total_main_problems', 0))})\n"
+                )
             if n_rounds > 1:
                 for round_info in info.get("rounds", []):
                     if experiment == "mind2web":
@@ -558,7 +591,29 @@ def save_results(
             f"\n  {'AVERAGE':<35s}  score={avg_score:.4f}"
             f"  avg_tokens/{overall_token_unit}={avg_tokens:.1f}\n"
         )
+        if experiment == "scicode":
+            main_passed, main_total, main_rate = _scicode_main_summary(results)
+            f.write(
+                "  Main Problem Resolve Rate"
+                f"{'':<10s}  score={main_rate:.4f}  "
+                f"({_format_count(main_passed)}/{_format_count(main_total)})\n"
+            )
         f.write("=" * 70 + "\n")
+
+    averages = {
+        "score": avg_score,
+        "avg_tokens": avg_tokens,
+        "token_unit": overall_token_unit,
+    }
+    if experiment == "scicode":
+        main_passed, main_total, main_rate = _scicode_main_summary(results)
+        averages.update(
+            {
+                "main_problem_resolve_rate": main_rate,
+                "passed_main_problems": main_passed,
+                "total_main_problems": main_total,
+            }
+        )
 
     json_payload = {
         "experiment": experiment,
@@ -578,11 +633,7 @@ def save_results(
             "max_tokens": args.executor_max_tokens,
         },
         "results": results,
-        "averages": {
-            "score": avg_score,
-            "avg_tokens": avg_tokens,
-            "token_unit": overall_token_unit,
-        },
+        "averages": averages,
     }
     json_file.write_text(json.dumps(json_payload, indent=2, default=str), encoding="utf-8")
 
@@ -717,10 +768,25 @@ async def main() -> None:
                 + f"task_sr={float(metrics.get('task_success_rate', 0.0)):.4f}  "
                 + f"steps={_format_count(metrics.get('n_steps', 0))}"
             )
+        elif args.experiment == "scicode":
+            metrics = info.get("metrics", {})
+            print(
+                " " * 39
+                + "Main Problem Resolve Rate="
+                + f"{float(metrics.get('main_problem_resolve_rate', 0.0)):.4f}  "
+                + f"({_format_count(metrics.get('passed_main_problems', 0))}/"
+                + f"{_format_count(metrics.get('total_main_problems', 0))})"
+            )
     print(
         f"\n  {'AVERAGE':<35s}  {avg_score:.4f}  "
         f"avg_tokens/{token_unit}: {avg_tokens:.1f}"
     )
+    if args.experiment == "scicode":
+        main_passed, main_total, main_rate = _scicode_main_summary(results)
+        print(
+            f"  {'Main Problem Resolve Rate':<35s}  {main_rate:.4f}  "
+            f"({_format_count(main_passed)}/{_format_count(main_total)})"
+        )
     print("=" * 70)
 
     config["best_fitness"] = best_member["fitness"]

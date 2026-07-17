@@ -270,7 +270,13 @@ def print_run_summary(result: Any, output_dir: Path, score_width: int) -> None:
     print(f"  Best topology       : {result.best_member.topology.topology}")
     print("\n  Per-scenario scores:")
     for sid, score in result.best_member.scores.items():
-        print(f"    {sid:<{score_width}} {score.accuracy:.4f}")
+        main_rate = score.metrics.get("main_problem_resolve_rate")
+        suffix = (
+            f"  main_problem_resolve_rate={float(main_rate):.4f}"
+            if main_rate is not None
+            else ""
+        )
+        print(f"    {sid:<{score_width}} {score.accuracy:.4f}{suffix}")
     print(f"\n  Artifacts           : {output_dir}")
 
 
@@ -326,7 +332,16 @@ def save_population_report(
         )
         lines.append(f"    topology: {member.topology.topology}")
         for sid, result in member.scores.items():
-            lines.append(f"    {sid:<{score_width}} accuracy={result.accuracy:.4f}  errors={result.n_errors}")
+            main_rate = result.metrics.get("main_problem_resolve_rate")
+            main_suffix = (
+                f"  main_problem_resolve_rate={float(main_rate):.4f}"
+                if main_rate is not None
+                else ""
+            )
+            lines.append(
+                f"    {sid:<{score_width}} accuracy={result.accuracy:.4f}"
+                f"{main_suffix}  errors={result.n_errors}"
+            )
 
     results_file.write_text("\n".join(lines), encoding="utf-8")
     print(f"\nResults saved to: {results_file}")

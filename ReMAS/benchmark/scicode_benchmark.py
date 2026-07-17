@@ -310,6 +310,46 @@ class SciCodeBenchmark(Benchmark):
             for step in example.get("sub_steps", [])
         )
 
+    def aggregate_evaluation_records(
+        self,
+        records: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Report both official SciCode metrics without changing fitness.
+
+        ``WorkflowRunner`` continues to compute its scalar accuracy from the
+        subproblem-weighted record scores.  This aggregation only adds reporting
+        metrics, so topology search is still optimized by Subproblem Pass Rate.
+        """
+        total_main_problems = len(records)
+        passed_main_problems = sum(
+            bool((record.get("evaluation") or {}).get("main_problem_passed"))
+            for record in records
+        )
+        total_subproblems = sum(
+            max(0, int(record.get("score_weight", 0))) for record in records
+        )
+        passed_subproblems = sum(
+            float(record.get("score", 0.0))
+            * max(0, int(record.get("score_weight", 0)))
+            for record in records
+        )
+        return {
+            "subproblem_pass_rate": (
+                passed_subproblems / total_subproblems
+                if total_subproblems
+                else 0.0
+            ),
+            "passed_subproblems": passed_subproblems,
+            "total_subproblems": total_subproblems,
+            "main_problem_resolve_rate": (
+                passed_main_problems / total_main_problems
+                if total_main_problems
+                else 0.0
+            ),
+            "passed_main_problems": passed_main_problems,
+            "total_main_problems": total_main_problems,
+        }
+
     # ------------------------------------------------------- official prompting
 
     @staticmethod

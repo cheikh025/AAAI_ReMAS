@@ -65,7 +65,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.set_defaults(
         final_eval_examples=3,
-        executor_temperature=0.0,
+        executor_temperature=1.0,
         api_concurrency=3,
     )
     args = parser.parse_args()
@@ -128,7 +128,8 @@ async def main() -> None:
         scenario_values=[SCICODE_FIELD_LABELS[field] for field in SCENARIO_IDS],
         extra_lines=[
             ("Execution unit", "complete main problem"),
-            ("Score", "subproblem pass rate"),
+            ("Fitness", "subproblem pass rate"),
+            ("Reported metric", "main problem resolve rate"),
             ("Search problems", 3),
             ("Held-out max", 10),
         ],

@@ -132,8 +132,10 @@ The numeric target file is distributed through the
 SciCode uses three complete main problems per field for search and up to ten
 different main problems per field for held-out evaluation. Subproblems execute
 sequentially inside each main problem, while fitness is the total subproblem
-pass rate. The evaluator follows SciCode's direct Python subprocess evaluator;
-it does not require Docker.
+pass rate. Main Problem Resolve Rate is also aggregated and reported, but it does
+not affect optimization fitness. SciCode executor sampling uses temperature 1.0.
+The evaluator follows SciCode's direct Python subprocess evaluator; it does not
+require Docker.
 
 Mind2Web ranked/pruned train-split proxy (Travel, Shopping, and Entertainment):
 
