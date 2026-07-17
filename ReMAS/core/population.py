@@ -2,6 +2,7 @@
 
 import random
 import uuid
+from math import sqrt
 from statistics import mean
 from typing import Literal
 
@@ -64,6 +65,8 @@ class Population:
     def __init__(self, max_size: int) -> None:
         self.max_size = max_size
         self._members: list[Member] = []
+        # Keep selection history even when a generated child is not retained.
+        self._children_produced: dict[str, int] = {}
 
     def add(self, member: Member) -> None:
         self._members.append(member)
@@ -85,25 +88,31 @@ class Population:
         evaled = self.evaluated
         return sorted(evaled, key=lambda m: m.fitness or 0.0, reverse=True)[:k]
 
+    def _parent_weight(self, member: Member) -> float:
+        """Fitness weight with a soft penalty for repeatedly used parents."""
+        fitness = max(member.fitness or 0.0, 0.0)
+        child_count = self._children_produced.get(member.id, 0)
+        return fitness / sqrt(1 + child_count)
+
     def select_parent(self) -> Member | None:
-        """Weighted-probability selection: prob ∝ fitness."""
+        """Weighted selection: fitness / sqrt(1 + children produced)."""
         evaled = self.evaluated
         if not evaled:
             return None
-        weights = [max(m.fitness or 0.0, 0.0) for m in evaled]
+        weights = [self._parent_weight(m) for m in evaled]
         if sum(weights) == 0:
             return random.choice(evaled)
         return random.choices(evaled, weights=weights, k=1)[0]
 
     def select_parents(self, n: int) -> list[Member]:
-        """Weighted without-replacement selection of up to n distinct parents."""
+        """History-adjusted weighted selection of up to n distinct parents."""
         pool = list(self.evaluated)
         if not pool:
             return []
         n = min(n, len(pool))
         selected: list[Member] = []
         for _ in range(n):
-            weights = [max(m.fitness or 0.0, 0.0) for m in pool]
+            weights = [self._parent_weight(m) for m in pool]
             chosen = (
                 random.choices(pool, weights=weights, k=1)[0]
                 if sum(weights) > 0
@@ -115,6 +124,11 @@ class Population:
 
     def next_generation(self, new_members: list[Member]) -> None:
         """Merge current + new, keep top max_size by fitness (unevaluated last)."""
+        for member in new_members:
+            if member.parent_id is not None:
+                self._children_produced[member.parent_id] = (
+                    self._children_produced.get(member.parent_id, 0) + 1
+                )
         candidates = self._members + new_members
         candidates.sort(
             key=lambda m: (m.fitness is not None, m.fitness or 0.0),

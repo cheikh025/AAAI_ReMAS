@@ -237,6 +237,7 @@ class RobustOptimizer:
         for member in seed_members:
             self._population.add(member)
         self._persistence.save_generation(generation=0, population=self._population)
+        mutation_history = list(seed_members)
 
         generation = 1
         while generation <= self._generation_limit:
@@ -248,17 +249,13 @@ class RobustOptimizer:
             if not parents:
                 break
 
-            explored = [
-                (m.topology.topology, m.fitness)
-                for m in self._population.members
-            ]
             child_topologies = await asyncio.gather(
                 *[
                     self._mutator.mutate(
                         parent,
                         generation,
                         max_nodes=self._max_topology_nodes,
-                        explored=explored,
+                        history=mutation_history,
                     )
                     for parent in parents
                 ]
@@ -281,6 +278,7 @@ class RobustOptimizer:
                     for child, parent in zip(children, parents)
                 ]
             )
+            mutation_history.extend(children)
             self._population.next_generation(children)
             self._persistence.save_generation(generation, self._population)
 

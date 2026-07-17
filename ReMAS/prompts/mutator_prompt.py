@@ -108,11 +108,25 @@ OVERALL FITNESS: {overall_fitness}
 SCENARIO RESULTS
 {scenario_results}
 
-ALREADY EXPLORED TOPOLOGIES
-These topologies were already tried. Do not output any of them.
-Use this list only as a duplicate-avoidance blacklist, not as evidence for your diagnosis.
-{explored_topologies}
+EXPLORATION HISTORY
 
-Propose one topology not listed above. Base the rationale on the parent evidence,
-not on explored-list patterns.
+MUTATIONS ALREADY TRIED FROM THE CURRENT PARENT
+{parent_child_history}
+
+Do not repeat a structural pattern already tried from this parent.
+When comparing structural patterns:
+- ignore node IDs and whitespace
+- treat cot and predict as the same generic node
+- preserve seq, par, residual, route, loop, debate, spawn, reduce, and nesting
+
+Changing only cot/predict, node IDs, node order inside the same simple chain,
+or the rationale is not a new communication pattern.
+
+OTHER PREVIOUSLY EVALUATED TOPOLOGIES
+{other_history}
+
+Do not return an exact topology already evaluated. Use fitness changes to
+understand which structural changes helped, but propose a genuinely new
+communication hypothesis for the current parent. Base the rationale on the
+parent evidence, not on superficial differences from the history.
 """)

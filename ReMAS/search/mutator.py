@@ -32,17 +32,66 @@ def _fingerprint(topology: str) -> str:
     return re.sub(r"n\d+", "", normalized)
 
 
-def _format_explored(explored: list[tuple[str, float | None]]) -> str:
-    unique: dict[str, str] = {}
-    for topology, _fitness in explored:
-        unique.setdefault(_fingerprint(topology), topology)
-    lines = sorted(unique.values())
-    return "\n".join(lines) if lines else "none"
+def _structural_pattern(topology: str) -> str:
+    """Compact dataflow shape used to describe near-duplicate mutations."""
+    normalized = re.sub(r"\s+", "", topology.lower().strip())
+    normalized = re.sub(r"node\(n\d+,(?:cot|predict)\)", "node", normalized)
+    return re.sub(r"node\(n\d+,reduce\)", "reduce", normalized)
+
+
+def _format_fitness(fitness: float | None) -> str:
+    return f"{fitness:.3f}" if fitness is not None else "not evaluated"
+
+
+def _format_parent_child_history(parent: Member, history: list[Member]) -> str:
+    children = [item for item in history if item.parent_id == parent.id]
+    if not children:
+        return "none"
+
+    lines: list[str] = []
+    for index, child in enumerate(children, start=1):
+        if parent.fitness is None or child.fitness is None:
+            delta = "not available"
+        else:
+            delta = f"{child.fitness - parent.fitness:+.3f}"
+        lines.extend(
+            [
+                f"{index}. topology: {child.topology.topology}",
+                f"   structural pattern: {_structural_pattern(child.topology.topology)}",
+                (
+                    "   fitness change: "
+                    f"{delta} (parent={_format_fitness(parent.fitness)}, "
+                    f"child={_format_fitness(child.fitness)})"
+                ),
+            ]
+        )
+    return "\n".join(lines)
+
+
+def _format_other_history(parent: Member, history: list[Member]) -> str:
+    direct_child_ids = {item.id for item in history if item.parent_id == parent.id}
+    others = [item for item in history if item.id not in direct_child_ids]
+    if not others:
+        return "none"
+
+    unique: dict[str, Member] = {}
+    for item in others:
+        unique.setdefault(_fingerprint(item.topology.topology), item)
+
+    lines: list[str] = []
+    for item in unique.values():
+        lines.extend(
+            [
+                f"- fitness: {_format_fitness(item.fitness)}",
+                f"  topology: {item.topology.topology}",
+            ]
+        )
+    return "\n".join(lines)
 
 
 def _build_user_prompt(
     member: Member,
-    explored: list[tuple[str, float | None]] | None = None,
+    history: list[Member] | None = None,
     retry_feedback: str | None = None,
 ) -> str:
     if member.fitness is None:
@@ -87,15 +136,16 @@ def _build_user_prompt(
         parent_topology=member.topology.topology,
         overall_fitness=overall_fitness,
         scenario_results=scenario_results,
-        explored_topologies=_format_explored(explored or []),
+        parent_child_history=_format_parent_child_history(member, history or []),
+        other_history=_format_other_history(member, history or []),
     )
     if retry_feedback:
         prompt += f"\n\nRETRY NOTE\n{retry_feedback}\n"
     return prompt
 
 
-def _explored_fingerprints(explored: list[tuple[str, float | None]] | None) -> set[str]:
-    return {_fingerprint(topology) for topology, _fitness in explored or []}
+def _explored_fingerprints(history: list[Member] | None) -> set[str]:
+    return {_fingerprint(item.topology.topology) for item in history or []}
 
 
 class TopologyMutator:
@@ -113,18 +163,18 @@ class TopologyMutator:
         member: Member,
         generation: int,
         max_nodes: int = 5,
-        explored: list[tuple[str, float | None]] | None = None,
+        history: list[Member] | None = None,
         max_duplicate_attempts: int = 3,
     ) -> Topology:
         self._config.temperature = _get_temperature(generation)
-        forbidden = _explored_fingerprints(explored)
+        forbidden = _explored_fingerprints(history)
         retry_feedback: str | None = None
         last_topology = ""
 
         for _attempt in range(max_duplicate_attempts):
             out = await self._llm.call_structured(
                 system=MUTATOR_SYSTEM.format(max_nodes=max_nodes),
-                user=_build_user_prompt(member, explored, retry_feedback),
+                user=_build_user_prompt(member, history, retry_feedback),
                 response_format=_MutationOutput,
             )
             topology = out.topology.strip()
