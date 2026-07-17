@@ -1,0 +1,111 @@
+
+Downloading...
+From (original): https://drive.google.com/uc?id=17G_k65N_6yFFZ2O-jQH00Lh6iaw3z-AW
+From (redirected): https://drive.google.com/uc?id=17G_k65N_6yFFZ2O-jQH00Lh6iaw3z-AW&confirm=t&uuid=43babc67-8a5e-427d-b8db-9ca61a9777a8
+To: C:\Users\cheikh\.ReMAS\data\scicode\test_data.h5.download
+100%|███████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████| 1.05G/1.05G [07:45<00:00, 2.25MB/s]
+
+SciCode numeric targets are ready: C:\Users\cheikh\.ReMAS\data\scicode\test_data.h5
+Size: 1000.7 MiB
+HDF5 root groups: 338; verified test paths: 1082
+Next command:
+  python scripts\smoke_scicode_workflow.py --mode gold
+PS C:\Users\cheikh\Desktop\ReMAS> python scripts\smoke_scicode_workflow.py --mode gold
+========================================================================================
+SCICODE ONE-TASK WORKFLOW SMOKE TEST
+========================================================================================
+Mode             : gold
+Problem          : 31 — independent_component_analysis
+Field            : mathematics
+Source           : C:\Users\cheikh\.ReMAS\data\scicode\problems_test.jsonl
+H5 targets       : C:\Users\cheikh\.ReMAS\data\scicode\test_data.h5
+Scored steps     : 3
+LLM calls        : none (scientist ground-truth workflow)
+Actions          : sequential within this task
+
+SUBPROBLEMS
+  31.1     FAIL  status=fail
+    stderr:
+      Traceback (most recent call last):
+        File "C:\Users\cheikh\AppData\Local\Temp\remas_scicode_31.1_qmkro756\31.1.py", line 10, in <module>
+          assert np.allclose(center(np.array([[ -4.        ,  -1.25837414,  -4.2834508 ,   4.22567322,
+                             ^^^^^^
+      NameError: name 'center' is not defined
+  31.2     FAIL  status=fail
+    stderr:
+      Traceback (most recent call last):
+        File "C:\Users\cheikh\AppData\Local\Temp\remas_scicode_31.2_ispm4eyl\31.2.py", line 12, in <module>
+          Z = whiten(np.array([[ -4.        ,  -1.25837414,  -4.2834508 ,   4.22567322,
+              ^^^^^^
+      NameError: name 'whiten' is not defined
+  31.3     FAIL  status=fail
+    stderr:
+      Traceback (most recent call last):
+        File "C:\Users\cheikh\AppData\Local\Temp\remas_scicode_31.3_at1txcz1\31.3.py", line 11, in <module>
+          assert np.allclose(ica(np.array([[ -4.        ,  -1.25837414,  -4.2834508 ,   4.22567322,
+                             ^^^
+      NameError: name 'ica' is not defined
+
+OVERALL
+  Subproblem Pass Rate       : 0.000 (0/3)
+  Main Problem Resolve Rate  : 0.000 (0/1)
+  Evaluation errors          : 0
+  Prompt tokens              : 0
+  Completion tokens          : 0
+  Total tokens               : 0
+
+SMOKE STATUS: FAILED — official gold code did not receive full credit.
+PS C:\Users\cheikh\Desktop\ReMAS> python scripts\smoke_scicode_workflow.py --mode llm
+========================================================================================
+SCICODE ONE-TASK WORKFLOW SMOKE TEST
+========================================================================================
+Mode             : llm
+Problem          : 31 — independent_component_analysis
+Field            : mathematics
+Source           : C:\Users\cheikh\.ReMAS\data\scicode\problems_test.jsonl
+H5 targets       : C:\Users\cheikh\.ReMAS\data\scicode\test_data.h5
+Scored steps     : 3
+Model            : deepseek/deepseek-v4-flash
+Temperature      : 1.0
+Provider         : deepseek only; fallbacks disabled
+Reasoning        : disabled
+Actions          : sequential within this task
+
+SUBPROBLEMS
+  31.1     PASS  status=pass
+  31.2     FAIL  status=fail
+    stderr:
+      Traceback (most recent call last):
+        File "C:\Users\cheikh\AppData\Local\Temp\remas_scicode_31.2_19jlu2rq\31.2.py", line 40, in <module>
+          assert test_identity(np.cov(Z)) == s and np.allclose(Z, v)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      AssertionError
+  31.3     FAIL  status=fail
+    stderr:
+      Traceback (most recent call last):
+        File "C:\Users\cheikh\AppData\Local\Temp\remas_scicode_31.3_jntqa4vz\31.3.py", line 53, in <module>
+          assert np.allclose(ica(np.array([[ -4.        ,  -1.25837414,  -4.2834508 ,   4.22567322,
+                             ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    1.43150983,  -6.28790332],
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+          ...<2 lines>...
+                 [ -8.        ,  -0.48756122,  -6.62517619,   6.53850983,
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    0.74726474, -10.43185497]]), cycles=200, tol=1e-5), target)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        File "C:\Users\cheikh\AppData\Local\Temp\remas_scicode_31.3_jntqa4vz\31.3.py", line 37, in ica
+          w_new = w_new - (w_new @ W[:i].T) * W[:i].sum(axis=0)  # orthogonalize against previous components
+                          ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~
+      ValueError: operands could not be broadcast together with shapes (0,) (3,)
+
+OVERALL
+  Subproblem Pass Rate       : 0.333 (1/3)
+  Main Problem Resolve Rate  : 0.000 (0/1)
+  Evaluation errors          : 0
+  Prompt tokens              : 2469
+  Completion tokens          : 501
+  Total tokens               : 2970
+
+SMOKE STATUS: PIPELINE COMPLETED
+The workflow ran correctly; one or more model solutions failed their tests.
+PS C:\Users\cheikh\Desktop\ReMAS> 

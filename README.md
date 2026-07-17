@@ -120,9 +120,7 @@ python3 scripts/experiment_fullstack.py
 SciCode (Mathematics, Physics, and Material Science):
 
 ```bash
-mkdir -p ~/.ReMAS/data/scicode
-# Download the official numeric test data and save it as:
-# ~/.ReMAS/data/scicode/test_data.h5
+python3 scripts/download_scicode_data.py
 python3 scripts/experiment_scicode.py
 ```
 
