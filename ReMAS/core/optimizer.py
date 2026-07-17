@@ -70,6 +70,7 @@ class RobustOptimizer:
         enable_scenario_grounding: bool = True,
         api_concurrency: int = 32,
         benchmark_config: dict | None = None,
+        screening_examples: int = 6,
     ) -> None:
         self._scenarios = scenarios
         self._task_description = task_description
@@ -85,6 +86,9 @@ class RobustOptimizer:
         self._seed = seed
         if population_size < 1:
             raise ValueError("population_size must be at least 1.")
+        if screening_examples < 0:
+            raise ValueError("screening_examples must be non-negative.")
+        self._screening_examples = screening_examples
         self._population_size = population_size
         self._max_topology_nodes = max_topology_nodes
         self._compilations_per_scenario = compilations_per_scenario
@@ -113,6 +117,8 @@ class RobustOptimizer:
             runner=runner,
             benchmark=benchmark,
             compilations_per_scenario=compilations_per_scenario,
+            screen_size=screening_examples,
+            screen_subset_dir=output_dir / "screen_subsets",
         )
         self._population = Population(max_size=population_size)
 
@@ -178,6 +184,7 @@ class RobustOptimizer:
                 "compilations_per_scenario": self._compilations_per_scenario,
                 "generation_limit": self._generation_limit,
                 "final_eval_examples": self._final_eval_examples,
+                "screening_examples": self._screening_examples,
                 "seed": self._seed,
                 "mutations_per_generation": self._mutations_per_generation,
                 "fitness_threshold": self._fitness_threshold,

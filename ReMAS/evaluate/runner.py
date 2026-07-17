@@ -140,7 +140,21 @@ async def _run_one(
         _bind_trace(workflow, collector)
         custom_runner = getattr(benchmark, "run_workflow_example", None)
         if callable(custom_runner):
-            custom = await custom_runner(workflow, example, output_key)
+            custom_kwargs: dict[str, Any] = {}
+            if "workflow_factory" in inspect.signature(custom_runner).parameters:
+                initial_workflow_available = True
+
+                def workflow_factory() -> Any:
+                    nonlocal initial_workflow_available
+                    if initial_workflow_available:
+                        initial_workflow_available = False
+                        return workflow
+                    instance = workflow_class(lm=client)
+                    _bind_trace(instance, collector)
+                    return instance
+
+                custom_kwargs["workflow_factory"] = workflow_factory
+            custom = await custom_runner(workflow, example, output_key, **custom_kwargs)
             kwargs = custom.get("inputs", kwargs)
             label = custom.get("label", label)
             pred_text = str(custom.get("prediction", ""))
@@ -241,6 +255,16 @@ def _trace_from_record(record: dict[str, Any]) -> FailureTrace | None:
     return None
 
 
+def sample_failure_traces(
+    records: list[dict[str, Any]],
+    scenario_id: str,
+    max_traces: int = 3,
+) -> list[FailureTrace]:
+    """Sample up to max_traces failure traces from per-example records."""
+    failures = [t for t in (_trace_from_record(r) for r in records) if t is not None]
+    return random.Random(scenario_id).sample(failures, min(max_traces, len(failures)))
+
+
 # ─── Runner ───────────────────────────────────────────────────────────────────
 
 class WorkflowRunner:
@@ -250,8 +274,8 @@ class WorkflowRunner:
 
     Workflows are plain classes whose async forward() returns a dict of output
     fields. Each evaluation builds one LLMClient from the executor LLMConfig,
-    shared across the run; the api_sem gates concurrency at the example level
-    (one slot = one full example run, all agent calls inside are free).
+    shared across the run. The api_sem gates actual LLM calls, including calls
+    made concurrently inside one benchmark example.
     """
 
     def __init__(
@@ -263,11 +287,10 @@ class WorkflowRunner:
         self._api_sem = api_sem
 
     def _new_client(self) -> LLMClient:
-        # Semaphore is gated at the example level in _gather_records, not per LLM call
-        return LLMClient(self._executor_config, api_sem=None)
+        return LLMClient(self._executor_config, api_sem=self._api_sem)
 
     @staticmethod
-    def _result_from_records(
+    def result_from_records(
         records: list[dict[str, Any]],
         tokens: dict[str, int],
         scenario_id: str,
@@ -333,13 +356,11 @@ class WorkflowRunner:
         client = self._new_client()
         output_key = (benchmark.get_output_keys() or ["answer"])[0]
 
-        async def _run_gated(ex: dict) -> dict[str, Any]:
-            if self._api_sem is not None:
-                async with self._api_sem:
-                    return await _run_one(workflow_class, client, ex, benchmark, output_key)
-            return await _run_one(workflow_class, client, ex, benchmark, output_key)
-
-        records = list(await asyncio.gather(*[_run_gated(ex) for ex in dataset]))
+        records = list(
+            await asyncio.gather(
+                *[_run_one(workflow_class, client, ex, benchmark, output_key) for ex in dataset]
+            )
+        )
         return records, client.total_tokens()
 
     async def evaluate(
@@ -363,7 +384,7 @@ class WorkflowRunner:
             return self._zero_result(scenario_id, n, n_scored_units, n_token_units)
 
         records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
-        return self._result_from_records(records, tokens, scenario_id, n, benchmark)
+        return self.result_from_records(records, tokens, scenario_id, n, benchmark)
 
     async def evaluate_with_traces(
         self,
@@ -387,10 +408,8 @@ class WorkflowRunner:
             return self._zero_result(scenario_id, n, n_scored_units, n_token_units), []
 
         records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
-        result = self._result_from_records(records, tokens, scenario_id, n, benchmark)
-        failures = [t for t in (_trace_from_record(r) for r in records) if t is not None]
-        sampled = random.Random(scenario_id).sample(failures, min(max_traces, len(failures)))
-        return result, sampled
+        result = self.result_from_records(records, tokens, scenario_id, n, benchmark)
+        return result, sample_failure_traces(records, scenario_id, max_traces)
 
     async def evaluate_detailed(
         self,
@@ -399,6 +418,23 @@ class WorkflowRunner:
         benchmark: Benchmark,
         scenario_id: str = "",
     ) -> tuple[EvalResult, list[dict[str, Any]]]:
+        result, records, _tokens = await self.evaluate_records(
+            workflow_code, dataset, benchmark, scenario_id
+        )
+        return result, records
+
+    async def evaluate_records(
+        self,
+        workflow_code: str,
+        dataset: list[dict],
+        benchmark: Benchmark,
+        scenario_id: str = "",
+    ) -> tuple[EvalResult, list[dict[str, Any]], dict[str, int]]:
+        """Evaluate and also return per-example records and raw token totals.
+
+        The token dict lets callers merge results from staged evaluations of
+        disjoint dataset subsets via result_from_records().
+        """
         n = len(dataset)
         n_scored_units = sum(
             _score_weight_for_example(benchmark, example) for example in dataset
@@ -436,12 +472,15 @@ class WorkflowRunner:
                     "error": str(exc),
                     "trace": [],
                 })
-            return self._zero_result(
-                scenario_id, n, n_scored_units, n_token_units
-            ), records
+            return (
+                self._zero_result(scenario_id, n, n_scored_units, n_token_units),
+                records,
+                {"prompt_tokens": 0, "completion_tokens": 0, "total": 0},
+            )
 
         records, tokens = await self._gather_records(workflow_class, dataset, benchmark)
-        return self._result_from_records(records, tokens, scenario_id, n, benchmark), records
+        result = self.result_from_records(records, tokens, scenario_id, n, benchmark)
+        return result, records, tokens
 
     async def validate_workflow_code(
         self,

@@ -81,6 +81,18 @@ def add_common_experiment_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--compilations-per-scenario", type=int, default=2)
     parser.add_argument("--max-topology-nodes", type=int, default=5)
     parser.add_argument("--final-eval-examples", type=int, default=20)
+    parser.add_argument(
+        "--screening-examples",
+        type=int,
+        default=6,
+        help=(
+            "Initial baseline-derived race size (default 6: four baseline "
+            "failures plus two successes, with backfill). Ambiguous candidates "
+            "receive four confirmation examples before full evaluation. "
+            "0 disables; auto-disabled when the eval set has fewer than twice "
+            "the initial race size."
+        ),
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--token-budget",
@@ -235,6 +247,7 @@ def print_run_header(
     print(
         f"  Compilations/scenario={args.compilations_per_scenario}"
         f"  |  Eval examples={args.final_eval_examples}"
+        f"  |  Screening examples={args.screening_examples}"
         f"  |  seed={args.seed}"
     )
     print(

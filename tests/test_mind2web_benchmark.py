@@ -235,7 +235,7 @@ def test_record_aggregation_is_task_macro_not_step_micro() -> None:
     assert metrics["n_steps"] == 10
 
 
-def test_sequential_execution_forwards_pruned_context_without_future_actions() -> None:
+def test_parallel_execution_forwards_gold_history_and_preserves_step_order() -> None:
     ranks = {"p1": 0, "p2": 0, "p3": 0}
     benchmark = _benchmark(top_k=1, ranks=ranks)
     representations = [
@@ -257,27 +257,41 @@ def test_sequential_execution_forwards_pruned_context_without_future_actions() -
     class RecordingWorkflow:
         def __init__(self) -> None:
             self.calls: list[dict] = []
+            self.active = 0
+            self.max_active = 0
 
         async def forward(self, **kwargs):
             self.calls.append(kwargs)
-            index = len(self.calls) - 1
-            return {
-                "action": {
-                    "element": "A",
-                    "operation": "TYPE" if index == 1 else "CLICK",
-                    "value": "private value" if index == 1 else "",
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            try:
+                await asyncio.sleep(0)
+                is_type_step = kwargs["previous_actions"] == representations[0]
+                return {
+                    "action": {
+                        "element": "A",
+                        "operation": "TYPE" if is_type_step else "CLICK",
+                        "value": "private value" if is_type_step else "",
+                    }
                 }
-            }
+            finally:
+                self.active -= 1
 
     workflow = RecordingWorkflow()
     result = asyncio.run(benchmark.run_workflow_example(workflow, example, "action"))
 
     assert len(workflow.calls) == 3
+    assert workflow.max_active == 3
     assert all(call["page_context"] for call in workflow.calls)
-    assert workflow.calls[0]["previous_actions"] == "None"
-    assert workflow.calls[1]["previous_actions"] == representations[0]
-    assert workflow.calls[2]["previous_actions"] == "\n".join(representations[:2])
-    assert "private value" not in json.dumps(workflow.calls[0])
+    calls_by_history = {call["previous_actions"]: call for call in workflow.calls}
+    assert set(calls_by_history) == {
+        "None",
+        representations[0],
+        "\n".join(representations[:2]),
+    }
+    assert "private value" not in json.dumps(calls_by_history["None"])
+    predictions = json.loads(result["prediction"])
+    assert [prediction["step"] for prediction in predictions] == [0, 1, 2]
     assert result["score"] == 1.0
     assert result["token_weight"] == 3
 
@@ -317,8 +331,12 @@ def test_runner_uses_tasks_for_score_and_actions_for_tokens() -> None:
 class Workflow:
     def __init__(self, lm):
         self.lm = lm
+        self.calls = 0
 
     async def forward(self, task, previous_actions, page_context, candidates):
+        self.calls += 1
+        if self.calls != 1:
+            raise RuntimeError("workflow instance was reused across actions")
         return {"action": {"element": "A", "operation": "CLICK", "value": ""}}
 """
     config = LLMConfig(model="test-model", api_key="test-key", base_url="http://localhost")
@@ -330,6 +348,35 @@ class Workflow:
     assert result.n_scored_units == 1
     assert result.n_token_units == 2
     assert result.metrics["macro_step_success_rate"] == 1.0
+
+
+def test_runner_applies_shared_semaphore_to_actual_llm_calls() -> None:
+    async def exercise_limit() -> tuple[object, object, int]:
+        semaphore = asyncio.Semaphore(2)
+        config = LLMConfig(
+            model="test-model",
+            api_key="test-key",
+            base_url="http://localhost",
+        )
+        client = WorkflowRunner(config, api_sem=semaphore)._new_client()
+        active = 0
+        max_active = 0
+
+        async def one_call() -> None:
+            nonlocal active, max_active
+            async with client._gate():
+                active += 1
+                max_active = max(max_active, active)
+                await asyncio.sleep(0)
+                active -= 1
+
+        await asyncio.gather(*[one_call() for _ in range(5)])
+        return client._api_sem, semaphore, max_active
+
+    client_semaphore, expected_semaphore, max_active = asyncio.run(exercise_limit())
+
+    assert client_semaphore is expected_semaphore
+    assert max_active == 2
 
 
 def test_missing_official_candidate_rank_fails_fast() -> None:
@@ -372,14 +419,17 @@ class Mind2WebBenchmarkTests(unittest.TestCase):
     test_record_aggregation_is_task_macro_not_step_micro = staticmethod(
         test_record_aggregation_is_task_macro_not_step_micro
     )
-    test_sequential_execution_forwards_pruned_context_without_future_actions = staticmethod(
-        test_sequential_execution_forwards_pruned_context_without_future_actions
+    test_parallel_execution_forwards_gold_history_and_preserves_step_order = staticmethod(
+        test_parallel_execution_forwards_gold_history_and_preserves_step_order
     )
     test_candidate_miss_skips_workflow_call = staticmethod(
         test_candidate_miss_skips_workflow_call
     )
     test_runner_uses_tasks_for_score_and_actions_for_tokens = staticmethod(
         test_runner_uses_tasks_for_score_and_actions_for_tokens
+    )
+    test_runner_applies_shared_semaphore_to_actual_llm_calls = staticmethod(
+        test_runner_applies_shared_semaphore_to_actual_llm_calls
     )
     test_missing_official_candidate_rank_fails_fast = staticmethod(
         test_missing_official_candidate_rank_fails_fast

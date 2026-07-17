@@ -16,6 +16,15 @@ The system has two main stages:
    candidate multi-agent topologies from it across generations.
 2. Compile each topology into a concrete `Workflow` and evaluate it.
 
+Candidate evaluation uses a baseline-derived staged race. The seed member's
+full evaluation fixes, per scenario, a six-example screen containing four
+baseline failures and two baseline successes; either group backfills missing
+slots from the other. Candidates that are not clearly separated receive a
+four-example confirmation batch (two failures and two successes, with the same
+backfill rule), producing a 6 -> 10 -> full evaluation schedule. Member scores
+are always full-fidelity. Screening is skipped automatically when a scenario
+has fewer than twice the screening subset size (e.g. SciCode).
+
 The main entrypoint is `RobustOptimizer`, which wires together topology search,
 compilation, evaluation, population selection, and artifact persistence.
 
@@ -149,15 +158,16 @@ download the official test archive or any model weights. The experiment reuses
 the prepared cache directly.
 
 One sampled Mind2Web example is one complete task. Its actions execute in
-separate causal workflow calls with gold preceding actions, and search fitness
-is task-macro Step Success Rate. Held-out evaluation defaults to 100 different
-public-train tasks per domain. Candidate selection always uses the official saved
-DeBERTa ranks, and page context always uses the official candidate-neighborhood
-DOM pruning and compact tree representation. Gold candidates are not injected, so
-ranker misses score zero. This remains a public-train, one-workflow-call proxy and
-is not directly comparable to the official test-set/tournament numbers. Token
-averages and the soft token-budget penalty are normalized per action, while fitness
-remains equally weighted per task.
+separate teacher-forced workflow calls with gold preceding actions. Independent
+actions and tasks run concurrently under the shared `--api-concurrency` limit,
+while results are regrouped before calculating task-macro Step Success Rate.
+Held-out evaluation defaults to 100 different public-train tasks per domain.
+Candidate selection always uses the official saved DeBERTa ranks, and page context
+always uses the official candidate-neighborhood DOM pruning and compact tree
+representation. Gold candidates are not injected, so ranker misses score zero.
+This remains a public-train proxy and is not directly comparable to the official
+test-set/tournament numbers. Token averages and the soft token-budget penalty are
+normalized per action, while fitness remains equally weighted per task.
 
 Useful shared options:
 
@@ -168,6 +178,7 @@ Useful shared options:
 --compilations-per-scenario
 --max-topology-nodes
 --final-eval-examples
+--screening-examples
 --api-concurrency
 --seed
 --search-seed
@@ -239,6 +250,8 @@ scenario_descriptions.json
 seeder_output.json
 token_usage.json
 final_results.json
+screen_subsets/
+  <scenario_id>.json
 generations/
   g000.json
   g001.json
@@ -260,6 +273,7 @@ Key files:
 - `config.json`: saved run settings, models, seeds, scenarios, and search limits.
 - `seeder_output.json`: the fixed single-node seed topology.
 - `scenario_descriptions.json`: grounded scenario descriptions when enabled.
+- `screen_subsets/<scenario_id>.json`: the baseline-derived screening subset per scenario.
 - `generations/g*.json`: ranked population snapshots.
 - `members/<member_id>/topology.json`: topology DSL and rationale.
 - `members/<member_id>/<scenario_id>/candidates/*/workflow.py`: compiled DSPy workflow code.

@@ -18,13 +18,14 @@ retained as diagnostics.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import pickle
 import random
 import re
-from typing import Any, ClassVar, List, Optional
+from typing import Any, Callable, ClassVar, List, Optional
 
 from .benchmark import Benchmark
 from .mind2web_dom import format_pruned_html
@@ -504,43 +505,52 @@ class Mind2Web(Benchmark):
         workflow: Any,
         example: dict[str, Any],
         output_key: str,
+        workflow_factory: Callable[[], Any] | None = None,
     ) -> dict[str, Any]:
         task = str(example.get("task", ""))
         steps: list[dict] = list(example.get("steps") or [])
         gold_actions: list[dict] = list(example.get("gold_actions") or [])
-        step_results: list[dict[str, Any]] = []
-        predictions: list[dict[str, Any]] = []
 
-        for step, gold in zip(steps, gold_actions):
+        async def _run_step(
+            step: dict[str, Any],
+            gold: dict[str, Any],
+        ) -> tuple[dict[str, Any], dict[str, Any]]:
             step_index = int(step["step"])
             acceptable = set(gold.get("acceptable_letters") or [])
             if not acceptable:
                 result = self._evaluate_action({}, gold)
                 result.update({"step": step_index, "status": "candidate_miss"})
-                predictions.append({"step": step_index, "prediction": None})
-                step_results.append(result)
-                continue
+                return result, {"step": step_index, "prediction": None}
 
             inputs = self._step_inputs(task, step)
+            step_workflow = workflow_factory() if workflow_factory is not None else workflow
             try:
-                output = await workflow.forward(**inputs)
+                output = await step_workflow.forward(**inputs)
                 if not isinstance(output, dict) or output_key not in output:
                     raise KeyError(f"Workflow output is missing expected field {output_key!r}.")
                 raw_prediction = output[output_key]
                 result = self._evaluate_action(raw_prediction, gold)
-                predictions.append(
-                    {
-                        "step": step_index,
-                        "prediction": str(raw_prediction),
-                        "parsed": result["parsed"],
-                    }
-                )
+                prediction = {
+                    "step": step_index,
+                    "prediction": str(raw_prediction),
+                    "parsed": result["parsed"],
+                }
                 result.update({"step": step_index, "status": "scored"})
             except Exception as exc:
                 result = self._evaluate_action({}, gold)
                 result.update({"step": step_index, "status": "generation_error", "error": str(exc)})
-                predictions.append({"step": step_index, "prediction": None, "error": str(exc)})
-            step_results.append(result)
+                prediction = {
+                    "step": step_index,
+                    "prediction": None,
+                    "error": str(exc),
+                }
+            return result, prediction
+
+        action_outputs = await asyncio.gather(
+            *[_run_step(step, gold) for step, gold in zip(steps, gold_actions)]
+        )
+        step_results = [result for result, _ in action_outputs]
+        predictions = [prediction for _, prediction in action_outputs]
 
         evaluation = self._aggregate_task(step_results)
         evaluation["steps"] = step_results
