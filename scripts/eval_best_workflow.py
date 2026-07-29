@@ -54,7 +54,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--experiment",
         default="mmlu_pro",
-        choices=["mmlu_pro", "math", "fullstack", "mind2web", "scicode"],
+        choices=["mmlu_pro", "math", "fullstack", "scicode"],
     )
     parser.add_argument("--num-eval-queries", type=int, default=100)
     parser.add_argument("--num-eval-rounds", type=int, default=1)
@@ -80,10 +80,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scicode-evaluation-timeout", type=int, default=1800)
     parser.add_argument("--scicode-split-seed", type=int, default=42)
 
-    # Mind2Web uses one mandatory ranked/pruned pipeline. Top-K is restored from
-    # the search artifact so held-out evaluation cannot silently change it.
-    parser.add_argument("--mind2web-data-dir", default=None)
-
     args = parser.parse_args()
     resolve_llm_args(args)
     return args
@@ -91,28 +87,10 @@ def parse_args() -> argparse.Namespace:
 
 # ─── Experiment registry ──────────────────────────────────────────────────────
 
-# Maps scenario IDs (used in artifacts) back to the original Mind2Web top-level domains.
-_MIND2WEB_ID_TO_DOMAIN: dict[str, str] = {
-    "travel": "Travel",
-    "shopping": "Shopping",
-    "entertainment": "Entertainment",
-    "service": "Service",
-    "information": "Information",
-}
-
-
 def _make_benchmark(experiment: str, scenario_id: str, args: argparse.Namespace):
     if experiment == "mmlu_pro":
         from ReMAS.benchmark.category_mmlu_pro_benchmark import CategoryMMLUProBenchmark
         return CategoryMMLUProBenchmark(category=scenario_id)
-    if experiment == "mind2web":
-        from ReMAS.benchmark.mind2web_benchmark import DomainMind2WebBenchmark
-        domain = _MIND2WEB_ID_TO_DOMAIN.get(scenario_id, scenario_id)
-        return DomainMind2WebBenchmark(
-            domain=domain,
-            path=args.mind2web_data_dir,
-            top_k=args.mind2web_top_k,
-        )
     if experiment == "scicode":
         from ReMAS.benchmark.scicode_benchmark import SciCodeBenchmark
         return SciCodeBenchmark(
@@ -194,24 +172,6 @@ def load_config(artifact_root: Path) -> dict:
         sys.exit(1)
     with open(path, encoding="utf-8") as f:
         return json.load(f)
-
-
-def apply_mind2web_config(args: argparse.Namespace, config: dict) -> None:
-    """Restore and validate the mandatory ranked/pruned Mind2Web configuration."""
-    benchmark_config = config.get("benchmark_config") or {}
-    if (
-        benchmark_config.get("candidate_source") != "official_saved_deberta_ranks"
-        or benchmark_config.get("context") != "official_pruned_cleaned_html"
-    ):
-        raise ValueError(
-            "This Mind2Web artifact predates the mandatory ranked/pruned benchmark. "
-            "Run scripts/experiment_mind2web.py again before held-out evaluation."
-        )
-    if args.mind2web_data_dir is None:
-        args.mind2web_data_dir = benchmark_config.get(
-            "data_dir", os.path.expanduser("~/.ReMAS/data/mind2web")
-        )
-    args.mind2web_top_k = int(benchmark_config.get("top_k", 20))
 
 
 def find_best_member(results_data: dict) -> dict:
@@ -507,14 +467,7 @@ def save_results(
         f.write(f"Queries/scenario:   {args.num_eval_queries}\n")
         f.write(f"Eval rounds:        {args.num_eval_rounds}\n")
         f.write(f"Sampling seed:      {args.seed}\n")
-        if experiment == "mind2web":
-            benchmark_config = config.get("benchmark_config") or {}
-            f.write("Candidates:         official saved DeBERTa ranks\n")
-            f.write("Page context:       official pruned cleaned HTML\n")
-            f.write(f"Candidate top-K:    {benchmark_config.get('top_k', 20)}\n")
-            f.write("Primary metric:     task-macro Step Success Rate\n")
-            f.write("Official comparable: no (public train split; ReMAS one-call action policy)\n")
-        elif experiment == "scicode":
+        if experiment == "scicode":
             f.write("Optimization fitness: Subproblem Pass Rate\n")
             f.write("Additional metric:   Main Problem Resolve Rate\n")
         f.write(f"Date:               {timestamp}\n")
@@ -529,33 +482,16 @@ def save_results(
                 if n_rounds > 1
                 else ""
             )
-            if experiment == "mind2web":
-                unit_summary = (
-                    f"tasks={info.get('n_scored_units', info['n_queries'])}"
-                    f"  actions={info.get('n_token_units', 0)}"
-                )
-            else:
-                unit_summary = (
-                    f"({_format_count(info['n_success'])}/"
-                    f"{info.get('n_scored_units', info['n_queries'])})"
-                )
+            unit_summary = (
+                f"({_format_count(info['n_success'])}/"
+                f"{info.get('n_scored_units', info['n_queries'])})"
+            )
             f.write(
                 f"  {sid:<35s}  score={info['score']:.4f}"
                 f"{score_suffix}  {unit_summary}"
                 f"  avg_tokens/{token_unit}={info['avg_tokens']:.1f}\n"
             )
-            if experiment == "mind2web":
-                metrics = info.get("metrics", {})
-                f.write(
-                    "    "
-                    f"element={float(metrics.get('macro_element_acc', 0.0)):.4f}  "
-                    f"op_f1={float(metrics.get('macro_op_f1', metrics.get('macro_action_f1', 0.0))):.4f}  "
-                    f"step_sr={float(metrics.get('macro_step_success_rate', info['score'])):.4f}  "
-                    f"task_sr={float(metrics.get('task_success_rate', 0.0)):.4f}  "
-                    f"candidate_recall={float(metrics.get('macro_candidate_recall', 0.0)):.4f}  "
-                    f"steps={_format_count(metrics.get('n_steps', 0))}\n"
-                )
-            elif experiment == "scicode":
+            if experiment == "scicode":
                 metrics = info.get("metrics", {})
                 f.write(
                     "    Main Problem Resolve Rate="
@@ -565,28 +501,17 @@ def save_results(
                 )
             if n_rounds > 1:
                 for round_info in info.get("rounds", []):
-                    if experiment == "mind2web":
-                        round_units = (
-                            f"tasks={round_info.get('n_scored_units', round_info['n_queries'])}"
-                            f" actions={round_info.get('n_token_units', 0)}"
-                        )
-                    else:
-                        round_units = (
-                            f"({_format_count(round_info['n_success'])}/"
-                            f"{round_info.get('n_scored_units', round_info['n_queries'])})"
-                        )
+                    round_units = (
+                        f"({_format_count(round_info['n_success'])}/"
+                        f"{round_info.get('n_scored_units', round_info['n_queries'])})"
+                    )
                     f.write(
                         f"    round {round_info['round']:<2d}"
                         f" score={round_info['score']:.4f}"
                         f" {round_units}"
                         f" avg_tokens/{token_unit}={round_info['avg_tokens']:.1f}\n"
                     )
-        if experiment == "scicode":
-            overall_token_unit = "subproblem"
-        elif experiment == "mind2web":
-            overall_token_unit = "action"
-        else:
-            overall_token_unit = "query"
+        overall_token_unit = "subproblem" if experiment == "scicode" else "query"
         f.write(
             f"\n  {'AVERAGE':<35s}  score={avg_score:.4f}"
             f"  avg_tokens/{overall_token_unit}={avg_tokens:.1f}\n"
@@ -652,8 +577,6 @@ async def main() -> None:
     artifact_root  = load_artifact_root(args.experiment)
     results_data   = load_results_data(artifact_root)
     config         = load_config(artifact_root)
-    if args.experiment == "mind2web":
-        apply_mind2web_config(args, config)
     if args.experiment == "scicode":
         args.scicode_split_seed = int(config.get("seed", args.scicode_split_seed))
     best_member    = find_best_member(results_data)
@@ -667,12 +590,6 @@ async def main() -> None:
     print(f"Queries/scenario: {args.num_eval_queries}  |  rounds: {args.num_eval_rounds}  |  seed: {args.seed}")
     print("=" * 70)
     print(f"Scenarios: {scenario_ids}\n")
-    if args.experiment == "mind2web":
-        print(
-            f"Mind2Web: official saved ranks, top-{args.mind2web_top_k}, "
-            "official DOM pruning; public-train proxy scores are not directly "
-            "comparable to official test results.\n"
-        )
 
     training_ids = load_saved_training_ids(artifact_root, scenario_ids)
     if training_ids is not None:
@@ -685,12 +602,7 @@ async def main() -> None:
 
     eval_rng = random.Random(args.seed)
     api_sem = asyncio.Semaphore(args.api_concurrency) if args.api_concurrency else None
-    if args.experiment == "scicode":
-        token_unit = "subproblem"
-    elif args.experiment == "mind2web":
-        token_unit = "action"
-    else:
-        token_unit = "query"
+    token_unit = "subproblem" if args.experiment == "scicode" else "query"
     results: dict[str, dict] = {}
 
     for i, sid in enumerate(scenario_ids, 1):
@@ -759,16 +671,7 @@ async def main() -> None:
                 f"  {sid:<35s}  {info['score']:.4f}  "
                 f"avg_tokens/{token_unit}: {info['avg_tokens']:.1f}"
             )
-        if args.experiment == "mind2web":
-            metrics = info.get("metrics", {})
-            print(
-                " " * 39
-                + f"element={float(metrics.get('macro_element_acc', 0.0)):.4f}  "
-                + f"op_f1={float(metrics.get('macro_op_f1', metrics.get('macro_action_f1', 0.0))):.4f}  "
-                + f"task_sr={float(metrics.get('task_success_rate', 0.0)):.4f}  "
-                + f"steps={_format_count(metrics.get('n_steps', 0))}"
-            )
-        elif args.experiment == "scicode":
+        if args.experiment == "scicode":
             metrics = info.get("metrics", {})
             print(
                 " " * 39

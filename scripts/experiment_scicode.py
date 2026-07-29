@@ -67,6 +67,7 @@ def parse_args() -> argparse.Namespace:
         final_eval_examples=3,
         executor_temperature=1.0,
         api_concurrency=3,
+        token_budget=10000.0,
     )
     args = parser.parse_args()
     resolve_llm_args(args)
@@ -159,7 +160,6 @@ async def main() -> None:
         compilations_per_scenario=args.compilations_per_scenario,
         generation_limit=args.generation_limit,
         final_eval_examples=args.final_eval_examples,
-        screening_examples=args.screening_examples,
         seed=args.seed,
         mutations_per_generation=args.mutations_per_generation,
         token_budget=args.token_budget,

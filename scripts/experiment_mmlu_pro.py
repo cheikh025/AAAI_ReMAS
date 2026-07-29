@@ -117,7 +117,6 @@ async def main() -> None:
         compilations_per_scenario=args.compilations_per_scenario,
         generation_limit=args.generation_limit,
         final_eval_examples=args.final_eval_examples,
-        screening_examples=args.screening_examples,
         seed=args.seed,
         mutations_per_generation=args.mutations_per_generation,
         token_budget=args.token_budget,

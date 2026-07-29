@@ -34,18 +34,7 @@ class LLMConfig(BaseModel):
 
 
 class LLMClient:
-    """
-    Async LLM client for the generation and execution stacks.
-    Uses openai.AsyncOpenAI with a 3-tier structured-output strategy:
-
-      Tier 1 — beta.chat.completions.parse  (OpenAI / OpenRouter native structured output)
-      Tier 2 — json_object mode + model_validate  (most local models: Ollama, vLLM, LM Studio)
-      Tier 2b — local JSON syntax repair if json_object output is malformed
-      Tier 3 — plain text + JSON block extraction  (maximum compatibility fallback)
-      Tier 3b — local JSON syntax repair if extracted JSON is malformed
-
-    The execution stack builds one client per evaluation — see evaluate/runner.py.
-    """
+    """Async LLM client supporting structured outputs, JSON repair, and fallback parsing."""
 
     def __init__(self, config: LLMConfig, api_sem: asyncio.Semaphore | None = None) -> None:
         extra: dict[str, Any] = {}

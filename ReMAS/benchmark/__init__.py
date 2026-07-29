@@ -11,7 +11,11 @@ from .mmlu_benchmark import MMLU
 from .subject_mmlu_benchmark import SubjectMMLUBenchmark
 from .mmlu_pro_benchmark import MMLUPro
 from .category_mmlu_pro_benchmark import CategoryMMLUProBenchmark
-from .mind2web_benchmark import DomainMind2WebBenchmark, Mind2Web
+from .gpqa_benchmark import (
+    ChemistryGPQABenchmark,
+    GPQABenchmark,
+    PhysicsGPQABenchmark,
+)
 from .scicode_benchmark import (
     MaterialScienceSciCodeBenchmark,
     MathematicsSciCodeBenchmark,
@@ -29,8 +33,9 @@ __all__ = [
     "SubjectMMLUBenchmark",
     "MMLUPro",
     "CategoryMMLUProBenchmark",
-    "Mind2Web",
-    "DomainMind2WebBenchmark",
+    "GPQABenchmark",
+    "ChemistryGPQABenchmark",
+    "PhysicsGPQABenchmark",
     "SciCodeBenchmark",
     "MathematicsSciCodeBenchmark",
     "PhysicsSciCodeBenchmark",

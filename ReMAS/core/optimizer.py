@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import json
@@ -26,14 +26,12 @@ class RunResult:
     generation_reached: int
 
 
-# Every run starts from this minimal single-agent baseline instead of an
-# LLM-seeded population; all structure must be earned through mutation.
+# Minimal single-agent baseline seed.
 SEED_TOPOLOGY = Topology(
     topology="node(N1, cot)",
     structural_rationale=(
         "Minimal single-agent baseline: one reasoning step that receives the "
-        "scenario input and produces the final output. Serves as the fitness "
-        "floor that any added coordination structure must beat."
+        "scenario input and produces the final output."
     ),
 )
 
@@ -70,7 +68,8 @@ class RobustOptimizer:
         enable_scenario_grounding: bool = True,
         api_concurrency: int = 32,
         benchmark_config: dict | None = None,
-        screening_examples: int = 6,
+        seed_topology: Topology | str | None = None,
+        fixed_compilation_budget: bool = False,
     ) -> None:
         self._scenarios = scenarios
         self._task_description = task_description
@@ -86,12 +85,18 @@ class RobustOptimizer:
         self._seed = seed
         if population_size < 1:
             raise ValueError("population_size must be at least 1.")
-        if screening_examples < 0:
-            raise ValueError("screening_examples must be non-negative.")
-        self._screening_examples = screening_examples
         self._population_size = population_size
         self._max_topology_nodes = max_topology_nodes
         self._compilations_per_scenario = compilations_per_scenario
+        if seed_topology is None:
+            self._seed_topology = SEED_TOPOLOGY.model_copy(deep=True)
+        elif isinstance(seed_topology, Topology):
+            self._seed_topology = seed_topology.model_copy(deep=True)
+        elif isinstance(seed_topology, str) and seed_topology.strip():
+            self._seed_topology = Topology(topology=seed_topology)
+        else:
+            raise ValueError("seed_topology must be a non-empty topology DSL string or Topology.")
+        self._fixed_compilation_budget = bool(fixed_compilation_budget)
         self._topology_llm = topology_llm
         self._compiler_llm = compiler_llm
         self._executor_model = executor_llm.model
@@ -117,8 +122,7 @@ class RobustOptimizer:
             runner=runner,
             benchmark=benchmark,
             compilations_per_scenario=compilations_per_scenario,
-            screen_size=screening_examples,
-            screen_subset_dir=output_dir / "screen_subsets",
+            fixed_compilation_budget=self._fixed_compilation_budget,
         )
         self._population = Population(max_size=population_size)
 
@@ -178,13 +182,13 @@ class RobustOptimizer:
                 "task_description": self._task_description,
                 "scenarios": [s["id"] for s in self._scenarios],
                 "benchmark_config": self._benchmark_config,
-                "seed_topology": SEED_TOPOLOGY.topology,
+                "seed_topology": self._seed_topology.topology,
+                "fixed_compilation_budget": self._fixed_compilation_budget,
                 "population_size": self._population_size,
                 "max_topology_nodes": self._max_topology_nodes,
                 "compilations_per_scenario": self._compilations_per_scenario,
                 "generation_limit": self._generation_limit,
                 "final_eval_examples": self._final_eval_examples,
-                "screening_examples": self._screening_examples,
                 "seed": self._seed,
                 "mutations_per_generation": self._mutations_per_generation,
                 "fitness_threshold": self._fitness_threshold,
@@ -225,9 +229,9 @@ class RobustOptimizer:
                 scenario["description"] = description
             self._persistence.save_scenario_descriptions(self._scenarios)
 
-        # Fixed minimal seed: the seeder is bypassed entirely.
-        self._persistence.save_seeder_output([SEED_TOPOLOGY])
-        seed_members = [self._member(topology=SEED_TOPOLOGY, generation=0)]
+        # Fixed single-node baseline seed:
+        self._persistence.save_seeder_output([self._seed_topology])
+        seed_members = [self._member(topology=self._seed_topology, generation=0)]
         for member in seed_members:
             self._persistence.save_member(member)
 

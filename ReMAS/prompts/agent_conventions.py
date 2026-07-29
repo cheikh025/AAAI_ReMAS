@@ -76,7 +76,7 @@ AGENT_DEFINITION_POLICY = dedent("""\
 LLMAGENT DEFINITION & WORKFLOW CODE RULES
 
 Imports: `from ReMAS.execution.agent import LLMAgent`. Add `import asyncio` only if
-you actually use it. Do not import dspy. Do not import the typing module.
+you actually use it. Do not import the typing module.
 
 Define each agent with four arguments:
     self.solver = LLMAgent(

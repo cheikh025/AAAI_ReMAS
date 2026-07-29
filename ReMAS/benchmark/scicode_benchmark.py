@@ -29,9 +29,7 @@ SCICODE_FIELDS: dict[str, tuple[str, ...]] = {
         "63", "74", "78",
     ),
     "physics": (
-        # Problem 61 (Xray_conversion_I) is omitted from the website's rendered
-        # list; Table 1's Condensed Matter count and the paired problem 73 place
-        # it in Physics, restoring the official total of 80 main problems.
+        # Problem 61 included in physics to align with official total of 80 main problems.
         "2", "6", "7", "8", "11", "13", "14", "15", "17", "19", "20",
         "22", "23", "28", "32", "33", "37", "38", "43", "45", "48",
         "49", "50", "52", "57", "58", "59", "61", "62", "65", "67",
